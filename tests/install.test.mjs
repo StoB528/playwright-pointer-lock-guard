@@ -19,7 +19,8 @@ if (!skip)
   )
 
 function fixture() {
-  const base = fs.mkdtempSync(join(tmpdir(), "Guard user's folder \u00e9-"))
+  const temp = fs.realpathSync.native(tmpdir())
+  const base = fs.mkdtempSync(join(temp, "Guard user's folder \u00e9-"))
   const home = join(base, 'instructions')
   const dest = join(base, 'PlaywrightPointerLockGuard')
   const file = join(home, 'AGENTS.md')

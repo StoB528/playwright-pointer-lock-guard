@@ -33,7 +33,7 @@ test('filter local paths, credentials, addresses and launch commands', () => {
 })
 
 test('save nested browser failures and child exit codes in a bounded local journal', () => {
-  const folder = fs.mkdtempSync(join(tmpdir(), 'guard-log-'))
+  const folder = fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), 'guard-log-'))
   const marker = join(folder, 'keep.txt')
   fs.writeFileSync(marker, 'untouched')
   for (let i = 0; i < 24; i++) {
