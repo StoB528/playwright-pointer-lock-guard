@@ -1,0 +1,49 @@
+{
+  "name": "playwright-pointer-lock-guard",
+  "version": "0.1.0",
+  "description": "Simulate Pointer Lock in isolated Playwright tests of trusted browser games.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs",
+      "default": "./src/index.mjs"
+    }
+  },
+  "files": [
+    "src",
+    "examples",
+    "INVESTIGATION.md",
+    "docs"
+  ],
+  "peerDependencies": {
+    "playwright": "1.65.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "test": "node --test tests/unit.test.mjs tests/runner.test.mjs tests/diagnostics.test.mjs",
+    "test:package": "node tests/release.mjs package",
+    "test:cmd": "node tests/release.mjs cmd",
+    "test:installer": "node --test tests/install.test.mjs",
+    "test:browser": "node tests/browser.mjs",
+    "test:types": "tsc --strict --noEmit --target ES2022 --module NodeNext --exactOptionalPropertyTypes --noUncheckedIndexedAccess --verbatimModuleSyntax tests/types.test.ts",
+    "format:check": "prettier --check \"src/**/*.{mjs,ts}\" \"installer/*.mjs\" \"runner/*.mjs\" \"examples/*.mjs\" \"tests/*.{mjs,ts}\"",
+    "demo": "node examples/demo.mjs"
+  },
+  "types": "./src/index.d.ts",
+  "prettier": {
+    "semi": false,
+    "singleQuote": true,
+    "trailingComma": "none",
+    "printWidth": 100
+  }
+}

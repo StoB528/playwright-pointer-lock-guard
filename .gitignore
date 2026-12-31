@@ -1,0 +1,12 @@
+node_modules/
+playwright-report/
+test-results/
+coverage/
+*.log
+*.webm
+*.zip
+*.tgz
+.env
+.env.*
+.DS_Store
+Thumbs.db

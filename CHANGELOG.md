@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.1.0
+
+First public version.
+
+- Simulate Pointer Lock acquisition, relative mouse movement and release in trusted Playwright tests.
+- Check initialization before running game scripts and add a test-only Content Security Policy sandbox.
+- Support in-memory HTML as a string or a UTF-8 buffer, routed test documents and paired local servers. Preserve binary assets unchanged.
+- Provide a per-user Windows installer, verification and removal for Codex users.
+- Keep bounded local diagnostics, including startup failures caused by incomplete extraction or invalid package metadata. Preserve child exit codes and Playwright error causes in interactive and unattended Windows commands.
+- Allow isolated installer checks without replacing the Windows user profile or temporary directory.
+- Include a shared scenario runner, a scanner for existing browser launchers and separate result directories for concurrent tests.
+- Verify every open page and frame, outstanding mock operations and uncaught page errors before recording success. Bound shutdown waits and preserve the original failure.
+- Protect installation changes with exclusive access, checked backups and recovery records. Reject maintenance commands aimed at the wrong profile.
+- Provide TypeScript declarations and continuous integration for the packed library, runner and isolated Windows commands.
+- Document the [Windows observations](INVESTIGATION.md) and [compatibility limits](docs/playwright.md#compatibility-and-tradeoffs).

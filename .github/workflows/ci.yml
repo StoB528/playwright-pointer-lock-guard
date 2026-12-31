@@ -1,0 +1,37 @@
+name: Guard checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run format:check
+      - run: npm run test:types
+      - run: npm test
+      - run: npm run test:package
+      - if: runner.os == 'Windows'
+        run: npm run test:installer
+      - if: runner.os == 'Windows'
+        run: npm run test:cmd
+      - if: runner.os == 'Windows'
+        run: npm run test:browser -- msedge
+      - if: runner.os == 'Windows'
+        run: node installer/smoke.mjs --parallel

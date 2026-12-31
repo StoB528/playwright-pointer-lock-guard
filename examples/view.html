@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Look around · Pointer Lock Guard</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center;
+    background: #0d151f; color: #e3efe8; font: 16px system-ui; }
+  canvas { max-width: 90vw; height: auto; border-radius: 12px; }
+  output { font: 14px monospace; color: #81e5c5; }
+  button { padding: .5rem 1rem; border-radius: .5rem; border: none; background: #81e5c5; }
+  footer { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+</style>
+<main>
+  <h2>Look around</h2>
+  <canvas id="view" width="640" height="320" aria-label="Wireframe skyline"></canvas>
+  <footer><output id="state"></output><button id="release">Release</button></footer>
+</main>
+<script>
+  const canvas = document.querySelector('canvas')
+  const ctx = canvas.getContext('2d')
+  const state = document.querySelector('output')
+  const protectedPage = () => globalThis.__testPointerLock_v1__?.inspect().guarded &&
+    globalThis.__testPointerLock_v1__.valid()
+  const camera = window.camera = { yaw: 0, pitch: 0 }
+  function render() {
+    const horizon = 158 - camera.pitch * 250
+    const sky = ctx.createLinearGradient(0,0,0,horizon)
+    sky.addColorStop(0,'#102842')
+    sky.addColorStop(1,'#ea976d')
+    ctx.fillStyle = sky
+    ctx.fillRect(0,0,640,horizon)
+    ctx.fillStyle = '#ffe0ac'
+    ctx.beginPath()
+    ctx.arc(440 - camera.yaw * 300,horizon - 46,26,0,Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#153443'
+    ctx.fillRect(0,horizon,640,320-horizon)
+    ctx.strokeStyle = '#32616a'
+    ctx.beginPath()
+    for (let i=-14;i<=14;i++) {
+      ctx.moveTo(320-camera.yaw*300,horizon)
+      ctx.lineTo(320+i*110-camera.yaw*300,320)
+    }
+    for(let y=4;y<=320-horizon;y*=1.55) {
+      ctx.moveTo(0,horizon+y)
+      ctx.lineTo(640,horizon+y)
+    }
+    ctx.stroke()
+    for(let i=0;i<72;i++){
+      const a = i * Math.PI / 36 - camera.yaw
+      if(Math.cos(a)<0.6) continue
+      const x = 320 + 300 * Math.tan(a)
+      const h = (18 + 13*Math.sin(47*i) + 10*Math.cos(5*i)) / Math.cos(a)
+      ctx.fillStyle = '#1c3046'
+      ctx.fillRect(x-14,horizon-h,28,h+1)
+    }
+    ctx.strokeStyle = '#fff'
+    ctx.beginPath()
+    ctx.moveTo(313,160); ctx.lineTo(327,160)
+    ctx.moveTo(320,153); ctx.lineTo(320,167)
+    ctx.stroke()
+    const mode = document.pointerLockElement === canvas ? 'Simulated lock' : 'Released'
+    state.value = protectedPage() ?
+      mode + '  ·  yaw ' + camera.yaw.toFixed(3) + '  ·  pitch ' + camera.pitch.toFixed(3) :
+      'Inactive. Start with the guarded test runner.'
+  }
+  canvas.onclick = async () => {
+    if (!protectedPage() || document.pointerLockElement) return
+    await canvas.requestPointerLock()
+  }
+  document.querySelector('button').onclick = () => {
+    if (protectedPage() && document.pointerLockElement === canvas) document.exitPointerLock()
+  }
+  document.addEventListener('pointerlockchange', render)
+  document.addEventListener('mousemove', event => {
+    if (!protectedPage() || document.pointerLockElement !== canvas) return
+    camera.yaw += event.movementX / 250
+    camera.pitch = Math.min(.45,Math.max(-.45,camera.pitch + event.movementY / 250))
+    render()
+  })
+  render()
+</script>
+</html>
