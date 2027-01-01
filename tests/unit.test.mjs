@@ -428,6 +428,7 @@ test('the first unhandled page error survives until final inspection', async () 
 test('cleanup deadlines cover explicit context close, automatic cleanup and browser close', async () => {
   for (const stalled of ['explicit', 'unawaited', 'context', 'browser']) {
     const { run, context, browser, events } = fixture()
+    const reports = []
     const resource = stalled === 'browser' ? browser : context
     const original = resource.close
     resource.close = () => {
@@ -440,7 +441,7 @@ test('cleanup deadlines cover explicit context close, automatic cleanup and brow
           if (stalled === 'explicit') await ctx.close().catch(() => {})
           if (stalled === 'unawaited') void ctx.close()
         },
-        { closeTimeoutMs: 25, timeoutMs: 1000 }
+        { closeTimeoutMs: 25, timeoutMs: 1000, onClose: (r) => reports.push(r) }
       ),
       { code: 'CLOSE_TIMEOUT' }
     )
@@ -450,7 +451,95 @@ test('cleanup deadlines cover explicit context close, automatic cleanup and brow
     )
     assert.equal(events.filter((e) => e === 'CLOSE_TIMEOUT').length, 1)
     assert.ok(!events.includes('CLOSED'))
+    assert.equal(reports.length, 2)
+    const timeout = reports.find((r) => r.outcome === 'timeout')
+    assert.equal(timeout.resource, stalled === 'browser' ? 'browser' : 'context')
+    assert.equal(timeout.timeoutMs, 25)
+    assert.equal(timeout.late, 'pending')
+    assert.equal(reports.find((r) => r !== timeout).outcome, 'closed')
   }
+})
+
+test('late context completion is diagnostic only and never repeats a close', async () => {
+  for (const late of ['closed', 'failed']) {
+    const { run, context, browser, events } = fixture()
+    const reports = []
+    let finish,
+      calls = 0
+    context.close = () => {
+      calls++
+      return new Promise((resolve, reject) => {
+        finish = late === 'closed' ? resolve : () => reject(Error('private detail'))
+      })
+    }
+    // Browser cleanup begins only after the context deadline has elapsed.
+    browser.close = () => finish()
+    await assert.rejects(
+      run(() => {}, { closeTimeoutMs: 25, onClose: (record) => reports.push(record) }),
+      { code: 'CLOSE_TIMEOUT' }
+    )
+    assert.equal(calls, 1)
+    assert.deepEqual(events, ['CLOSE_TIMEOUT'])
+    assert.equal(reports.length, 2)
+    const report = reports.find((r) => r.resource === 'context')
+    const { elapsedMs } = report
+    assert.ok(Number.isInteger(elapsedMs) && elapsedMs >= 0)
+    assert.deepEqual(report, {
+      resource: 'context',
+      outcome: 'timeout',
+      elapsedMs,
+      timeoutMs: 25,
+      late
+    })
+  }
+})
+
+test('close observers cannot fail a successful run or leak a rejected promise', async () => {
+  const { run, events } = fixture()
+  const reports = []
+  await run(() => {}, {
+    onClose(record) {
+      reports.push(record)
+      if (record.resource === 'context') throw Error('observer failed')
+      return Promise.reject(Error('async observer failed'))
+    }
+  })
+  assert.deepEqual(events, ['context.close', 'browser.close', 'CLOSED'])
+  assert.deepEqual(
+    reports.map((r) => r.resource),
+    ['context', 'browser']
+  )
+  for (const report of reports) {
+    assert.equal(report.timeoutMs, 10000)
+    assert.equal(report.outcome, 'closed')
+    assert.ok(!('late' in report))
+  }
+})
+
+test('both cleanup failures are reported alongside an earlier test error', async () => {
+  const { run, context, browser, events } = fixture()
+  const reports = []
+  const cause = Error('test failed')
+  context.close = () => {
+    throw Error('private context failure')
+  }
+  browser.isConnected = () => true
+  await assert.rejects(
+    run(
+      () => {
+        throw cause
+      },
+      { onClose: (record) => reports.push(record) }
+    ),
+    (error) => error === cause
+  )
+  assert.deepEqual(events, ['TEST_FAILED', 'browser.close', 'CLOSE_FAILED'])
+  assert.deepEqual(
+    reports.map((r) => r.resource),
+    ['context', 'browser']
+  )
+  assert.ok(reports.every((r) => r.outcome === 'failed'))
+  assert.ok(!JSON.stringify(reports).includes('private'))
 })
 
 test('explicit and automatic cleanup share the same close attempt', async () => {

@@ -43,6 +43,16 @@ export function createTestSite(): TestSite
 /** A string is HTML. Document buffers must contain UTF-8 HTML. Asset buffers keep their bytes. */
 type Fixture = string | { type: string; body: string | Buffer }
 
+/** One close attempt. Elapsed time includes any bounded observation after a timeout. */
+export type CloseReport = {
+  resource: 'context' | 'browser'
+  elapsedMs: number
+  timeoutMs: number
+} & (
+  | { outcome: 'closed' | 'failed'; late?: never }
+  | { outcome: 'timeout'; late: 'closed' | 'failed' | 'pending' }
+)
+
 export type GuardOptions = {
   mode?: 'mock'
   channel?: 'msedge' | 'chrome' | 'chromium'
@@ -50,6 +60,8 @@ export type GuardOptions = {
   closeTimeoutMs?: number
   onStage?: (name: string) => void
   onEvent?: (code: string) => void
+  /** Late results are diagnostic only. A missed deadline still fails the run. */
+  onClose?: (record: CloseReport) => void
 } & (
   | { files: Readonly<Record<string, Fixture>>; origins?: never; site?: never }
   | { origins: readonly string[]; site?: TestSite; files?: never }

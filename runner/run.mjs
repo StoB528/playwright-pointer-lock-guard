@@ -12,15 +12,16 @@ import {
 } from '../src/index.mjs'
 import { failure, report, step } from '../installer/diagnostics.mjs'
 import { scan } from './scan.mjs'
+import { environment, monitorLaunch } from './lifecycle.mjs'
 
 const diagnostic = process.env.GUARD_SMOKE === '1'
-const version = createRequire(import.meta.url)('../package.json').version
+const { version, peerDependencies } = createRequire(import.meta.url)('../package.json')
 
 // Only these fixed setup messages may be included in a failure report.
-class ViteSetupError extends Error {
+class SetupError extends Error {
   constructor(code, message) {
     super(message)
-    this.name = 'ViteSetupError'
+    this.name = code === 'INVALID_RETRY_OPTION' ? 'SetupError' : 'ViteSetupError'
     this.code = code
   }
 }
@@ -28,7 +29,7 @@ class ViteSetupError extends Error {
 // The opt-in skips the presence check. Vite still runs without the project's config.
 async function createGameServer(root, dir, site, ignoreViteConfig) {
   if (!ignoreViteConfig && readdirSync(root).some((f) => /^vite\.config\./i.test(f)))
-    throw new ViteSetupError(
+    throw new SetupError(
       'VITE_CONFIG_FOUND',
       'A Vite config was found. Use options.files for self-contained HTML or options.origin for a dedicated loopback server. ' +
         'After reviewing the config, set options.ignoreViteConfig to true only if this test can run without it.'
@@ -53,20 +54,29 @@ async function createGameServer(root, dir, site, ignoreViteConfig) {
   })
 }
 
-async function closeServer(server) {
+async function closeServer(server, trace) {
   let timer
+  const start = performance.now()
+  let outcome = 'failed'
   try {
     await Promise.race([
       server.close(),
       new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(Error('CLOSE_TIMEOUT: Vite did not close within 10 seconds')),
-          10000
-        )
+        timer = setTimeout(() => {
+          outcome = 'timeout'
+          reject(Error('CLOSE_TIMEOUT: Vite did not close within 10 seconds'))
+        }, 10000)
       })
     ])
+    outcome = 'closed'
   } finally {
     clearTimeout(timer)
+    trace.shutdown.push({
+      resource: 'server',
+      outcome,
+      elapsedMs: Math.round(performance.now() - start),
+      timeoutMs: 10000
+    })
   }
 }
 
@@ -81,6 +91,13 @@ async function execute(run, options, source, dir, trace) {
   trace.stage = 'dependencies'
   const { chromium } = await import('playwright')
   trace.stage = 'guard'
+  const monitor = monitorLaunch(chromium, trace, trace.retryLaunch)
+  let closed = false
+  function emit(code) {
+    trace.audit.push(code)
+    if (diagnostic) report(code)
+    else console.log(code)
+  }
   const settings = {
     ...source,
     channel: 'msedge',
@@ -90,13 +107,21 @@ async function execute(run, options, source, dir, trace) {
       if (diagnostic) step(label)
     },
     onEvent(code) {
-      trace.audit.push(code)
+      // Publish CLOSED only after checking the observed test process.
+      if (code === 'CLOSED') {
+        closed = true
+        return
+      }
       if (code === 'MOCK_READY') trace.stage = 'scenario'
-      if (diagnostic) report(code)
-      else console.log(code)
+      emit(code)
+    },
+    onClose(record) {
+      trace.shutdown.push(record)
+      if (diagnostic) report('Shutdown ' + JSON.stringify(record))
     }
   }
-  return withGuard(chromium, settings, async (guard) => {
+  async function play(guard) {
+    if (/^\d{1,5}(?:\.\d{1,5}){1,3}$/.test(guard.version)) trace.environment.edge = guard.version
     if (diagnostic)
       report('Edge version ' + guard.version + ' | test deadline ' + timeoutMs + ' ms')
     const ctx = await guard.newContext({
@@ -129,7 +154,32 @@ async function execute(run, options, source, dir, trace) {
     if (trace.scenarioError) throw trace.scenarioError
     trace.stage = 'cleanup'
     return result
-  })
+  }
+  let result, failure
+  try {
+    result = await withGuard(monitor.engine, settings, play)
+  } catch (error) {
+    failure = error
+  }
+  const status = await monitor.finish()
+  if (closed) {
+    // Without a process observation, keep the normal Playwright close result.
+    // Positive evidence of an incomplete or abnormal close overrides it.
+    if (
+      status &&
+      status.state !== 'unobserved' &&
+      (status.state !== 'exited' ||
+        status.exitCode !== 0 ||
+        status.signaled !== false ||
+        status.profile === 'present')
+    ) {
+      emit('CLOSE_FAILED')
+      failure ??= new MockFailure('CLOSE_FAILED')
+    } else emit('CLOSED')
+  }
+  if (diagnostic) report('Edge lifecycle ' + JSON.stringify(trace.launches))
+  if (failure) throw failure
+  return result
 }
 
 async function runScenario(url, root, dir, trace) {
@@ -137,6 +187,9 @@ async function runScenario(url, root, dir, trace) {
   if (typeof run !== 'function') throw Error('Expected a default async function')
   trace.stage = 'setup'
   const { origin, files } = options
+  trace.retryLaunch = Object.hasOwn(options, 'retryLaunch') ? options.retryLaunch : false
+  if (typeof trace.retryLaunch !== 'boolean')
+    throw new SetupError('INVALID_RETRY_OPTION', 'options.retryLaunch must be a boolean.')
   const ignoreViteConfig = Object.hasOwn(options, 'ignoreViteConfig')
     ? options.ignoreViteConfig
     : false
@@ -144,7 +197,7 @@ async function runScenario(url, root, dir, trace) {
     typeof ignoreViteConfig !== 'boolean' ||
     (ignoreViteConfig && (files !== undefined || origin !== undefined))
   )
-    throw new ViteSetupError(
+    throw new SetupError(
       'INVALID_VITE_OPTION',
       'options.ignoreViteConfig must be a boolean. Only set it to true when using the built-in Vite server without options.files or options.origin.'
     )
@@ -170,7 +223,7 @@ async function runScenario(url, root, dir, trace) {
   } finally {
     if (server) {
       try {
-        await closeServer(server)
+        await closeServer(server, trace)
         trace.server = 'closed'
       } catch (error) {
         if (!failed) {
@@ -186,7 +239,7 @@ async function runScenario(url, root, dir, trace) {
 // Only store fixed labels and the position in the scenario. Messages, stacks,
 // selectors and assertion values can all contain private game or user data.
 function describe(error, url) {
-  if (error instanceof ViteSetupError)
+  if (error instanceof SetupError)
     return { name: error.name, code: error.code, reason: error.message }
   const reasons = new Map([
     ['TimeoutError', 'An operation exceeded its timeout'],
@@ -276,10 +329,45 @@ function failedRecord(trace, error, url) {
   return record
 }
 
+// This boundary ends before importing the scenario or creating any output.
+// An exception after this point can never be labelled as a scan refusal.
+function preflight(path, forRun) {
+  let scope = forRun || path?.endsWith('.mjs') ? 'file' : 'unknown'
+  try {
+    if (!path || (forRun && !path.endsWith('.mjs'))) throw Error('Invalid scenario')
+    const stat = lstatSync(path)
+    if (forRun && !stat.isFile()) throw Error('Invalid scenario')
+    scope = stat.isDirectory() ? 'project' : 'file'
+    if (!scan(path)) return true
+    report('SCAN_BLOCKED scope=' + scope)
+    report(
+      scope === 'file'
+        ? 'Review the scenario and its imports before running. Correct the cause and repeat both scans.'
+        : 'Review the flagged files and package scripts. Never run a flagged launcher.'
+    )
+  } catch (error) {
+    // Filesystem errors may contain absolute paths or private input.
+    const reason = {
+      ENOENT: 'Path not found.',
+      ENOTDIR: 'Expected a directory.',
+      EACCES: 'Access denied.',
+      EPERM: 'Operation not permitted.',
+      ELOOP: 'Too many links.'
+    }[error.code]
+    report('SCAN_ERROR scope=' + scope)
+    report(
+      reason ||
+        (forRun
+          ? 'Check the trusted .mjs scenario and its imports.'
+          : 'Select a readable project or test file.')
+    )
+    report('Scan incomplete. Stop and report the error.')
+  }
+  report('Scenario executed: No | Browser started: No')
+  return false
+}
+
 async function scenario(file) {
-  if (!file?.endsWith('.mjs') || !lstatSync(file).isFile())
-    throw Error('Expected one trusted .mjs scenario')
-  if (scan(file)) throw Error('Review the scenario and its imports before running')
   const url = pathToFileURL(resolve(file))
   const root = process.cwd()
   const out = join(root, 'test-results')
@@ -289,7 +377,15 @@ async function scenario(file) {
   const original = lstatSync(dir, { bigint: true })
   const audit = []
   const begin = new Date().toISOString()
-  const trace = { stage: 'import', audit, finalCheck: 'not-run', server: 'not-started' }
+  const trace = {
+    stage: 'import',
+    audit,
+    finalCheck: 'not-run',
+    server: 'not-started',
+    environment: { ...environment(), playwright: peerDependencies.playwright },
+    launches: [],
+    shutdown: []
+  }
   function save(name, data) {
     const current = lstatSync(dir, { bigint: true })
     if (
@@ -299,7 +395,17 @@ async function scenario(file) {
       original.ino !== current.ino
     )
       throw Error('Unsafe output')
-    const record = { begin, end: new Date().toISOString(), version, audit, ...data }
+    const { environment, launches, shutdown } = trace
+    const record = {
+      begin,
+      end: new Date().toISOString(),
+      version,
+      audit,
+      environment,
+      launches,
+      shutdown,
+      ...data
+    }
     if (name === 'failed.json' && audit.length > 64) {
       record.audit = [...audit.slice(0, 32), ...audit.slice(-32)]
       record.omittedEvents = audit.length - 64
@@ -327,8 +433,10 @@ async function scenario(file) {
 
 try {
   const [arg, ...extra] = process.argv.slice(2)
-  if (arg === '--scan' && extra.length <= 1) process.exitCode = scan(extra[0] || '.') ? 1 : 0
+  if (arg === '--scan' && extra.length <= 1)
+    process.exitCode = preflight(extra[0] || '.', false) ? 0 : 1
   else if (extra.length) throw Error('Expected --scan [path] or one trusted .mjs scenario')
+  else if (!preflight(arg, true)) process.exitCode = 1
   else await scenario(arg)
 } catch (error) {
   failure(error)

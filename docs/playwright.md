@@ -96,9 +96,10 @@ Cover fallback documents, frames, form results and popups. Preserve existing plu
 
 Each run starts a fresh headless browser. The context installs the simulation before game scripts. The document waits for the bootstrap check, and an additional Content Security Policy sandbox omits `allow-pointer-lock`. Initialization failures stop the test. There is no native fallback.
 
-- **Diagnostics** — Pass `onStage(name)` and `onEvent(code)` to `withGuard`. A `MockFailure` may include the original exception in `cause`. Redact private paths and arguments before sharing.
+- **Diagnostics** — Pass `onStage(name)`, `onEvent(code)` and optionally `onClose(record)` to `withGuard`. A `MockFailure` may include the original exception in `cause`. Redact private paths and arguments before sharing.
 - **Timeouts** — Browser launch has a 30-second deadline. The callback defaults to 60 seconds in the library and 420 seconds in the runner. Each context and the browser have separate 10-second close deadlines. Configure `timeoutMs` and `closeTimeoutMs` in the library.
-- **Cleanup** — The guard closes contexts in parallel, then the browser. `CLOSE_TIMEOUT` means cleanup is unconfirmed. A test error takes precedence over cleanup errors. Close your own servers and timers. Use `ctx.close()` to flush video early.
+- **Cleanup** — The guard closes contexts in parallel, then the browser. A test error takes precedence over cleanup errors. Close your own servers and timers. Use `ctx.close()` to flush video early.
+- **Close reports** — `onClose` receives the resource, outcome, elapsed time and deadline in milliseconds. On timeout it observes the same close for up to two more seconds (at most the configured close timeout), including this wait in `elapsedMs`. A late result of `closed`, `failed` or `pending` leaves the timeout in effect. The library never relaunches the browser. The [optional launch retry](runner.md#browser-diagnostics) is specific to the Windows runner.
 
 ## Compatibility and tradeoffs
 

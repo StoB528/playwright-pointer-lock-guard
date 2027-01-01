@@ -27,9 +27,26 @@ node.exe $runner --scan .
 
 If a sandbox redirects `LOCALAPPDATA`, use the absolute path in your installed instructions.
 
-- **Exit 0** means the scan found no matches. Still review package scripts and their targets. The scanner skips generated files and dependencies and can miss indirect calls.
-- **Exit 1** means a finding or a scan failure. Review the output before continuing. Never execute a flagged launcher. Move only the game actions and assertions into a scenario.
-- The runner also scans each scenario before import. Keep helpers below the scenario folder. Use explicit relative paths. Links, unresolved paths, files over 2 MB and child process APIs can trigger findings.
+The project scan looks for possible launchers. Before importing a scenario, the runner also follows literal relative imports within the scenario folder. Use `node.exe $runner --scan scenario.mjs` to check that file and its helpers without running them. Keep helpers under the scenario folder and use explicit relative paths.
+
+### Scan results
+
+Scans create no result files. The terminal shows up to 50 findings with a reason, a relative file name and, when available, a one-based line and column. An import points to the start of its path. The scanner reports the first potential launcher per file and checks each matched import in a file scan. Stop if details are omitted. On exit 1, check the status and scope from this scan.
+
+| Result | Next step |
+| --- | --- |
+| Exit 0 | Review package scripts and the programs they call. The scan skips generated files and dependencies and can miss indirect calls. |
+| `SCAN_BLOCKED` with `scope=project` | Review flagged files, package scripts and the programs they call. Never run a flagged launcher. |
+| `SCAN_BLOCKED` with `scope=file` | For a blocked scenario, follow the steps below. This includes the automatic check before import. |
+| `SCAN_ERROR`, missing details or unclear output | Stop and report the problem. A partial scan cannot clear a test. |
+
+For a blocked scenario, first confirm the runner printed `Scenario executed: No | Browser started: No`. If this evidence is missing, stop and report it.
+
+1. Review every finding. Correct only a confirmed cause. Never disguise code to pass the scan.
+2. Repeat `node.exe $runner --scan .` and `node.exe $runner --scan scenario.mjs` using the corrected scenario's file name.
+3. Review both results. Proceed with the guarded test only if both exit 0. Otherwise stop and report the remaining findings.
+
+A root-relative import such as `import('/src/ui.js')` can trigger a finding even inside `page.evaluate()`. The scanner cannot tell where that code will execute. When possible, test the same behavior through visible controls and page state.
 
 ## Example scenario
 
@@ -102,7 +119,9 @@ Call `await ctx.verify(page)` after navigation or reload. Wait for release befor
 
 ## Failed runs
 
-Look for `test-results/guard-*/failed.json` in the directory printed for **this run**. A failed scenario exits with code 1. Only a successful run produces `verified.json`. The runner never starts another attempt on its own.
+If the runner stopped during the scan, follow [Scan results](#scan-results) above.
+
+Look for `test-results/guard-*/failed.json` in the directory printed for **this run**. A failed scenario exits with code 1. Only a successful run produces `verified.json`. The runner never replays the scenario automatically.
 
 | Field | What it tells you |
 | --- | --- |
@@ -115,7 +134,28 @@ For example, a timeout waiting for a control can leave the mock healthy. If the 
 
 **Stop and report** if the cause is unclear, the report is missing, a guard or cleanup check failed, or `retryAfterFix` is false. Never retry unchanged, attach to an existing session or bypass the guard.
 
-Scans and input checks happen before a run directory exists. Keep the terminal output for those failures, abrupt exits and write errors. The JSON omits exception messages, stack traces, URLs and paths. Keep test artifacts private and remove old run directories when no longer needed.
+Keep the terminal output for invalid inputs, abrupt exits and write errors. The JSON omits exception messages, stack traces, URLs and paths. Keep test artifacts private and remove old run directories when no longer needed.
+
+## Browser diagnostics
+
+Read-only investigation is allowed even when `retryAfterFix` is false. Check these fields in the current result before changing the game.
+
+| Field | What to check |
+| --- | --- |
+| `environment.profile` | `sandbox-hint`, `redirected`, `standard-paths` or `unknown`. This summarizes environment flags and Windows profile and temporary paths. It cannot establish which policies apply. |
+| `launches` | One entry per Edge launch with timing, outcome and, on failure, a reason and available pipe or Crashpad indicators. A broken pipe alone cannot establish why Edge exited. |
+| `launches[].process` | The marked headless Edge child observed by Node. Check its state, exit code, signal indicator and temporary profile status. `unobserved` means no matching child was identified. |
+| `shutdown` | Separate context, browser and built-in server outcomes with elapsed time and deadlines. A context or browser timeout may have a late outcome. Even a late close still fails the run. |
+
+The runner observes the specific child it launched. It can also ask Windows PowerShell for a read-only snapshot of that process ID and its direct children after a close failure or when evaluating a retry. `processCheck` can be `present`, `clear` or `unknown`. This check cannot rule out every detached descendant. It never stops a process.
+
+An observed child that remains active, exits abnormally or leaves its temporary profile behind prevents success. If the child is unobserved, the runner relies on Playwright's close result and cannot authorize a launch retry.
+
+**Launch retry is off by default.** Before a test, you can explicitly opt in with `retryLaunch: true` in the scenario's `options`. Codex should only enable this with your prior approval. The option must be a boolean.
+
+One extra attempt is possible only for an early target closure on Windows with standard paths, no detected sandbox hint, a single identified child that closed with exit code zero and no signal, a removed temporary profile and a clear Windows process check. If evidence is incomplete, the runner stops. Check the first attempt's `retry` field for the decision.
+
+Each launch has its own 30-second deadline. The second launch uses a fresh marker and temporary profile. It occurs before a browser context, recording or game page exists. The scenario module is imported once. There is no retry after a browser has been returned, during game actions or after cleanup errors. Do not change isolation settings or turn on this option to bypass a failed run.
 
 ## Installation options
 
@@ -155,7 +195,7 @@ Keep logs, backups and recordings private. Filters can miss sensitive details. n
 | --- | --- |
 | Check runtime or startup | Confirm Node.js 22+ and npm are on PATH. Re-extract the full ZIP if any files are missing. |
 | Fetch or verify dependencies | Check npm access, disk space and the pinned versions. |
-| `BROWSER_START` | Check the Playwright error, Edge installation, user profile and temporary folder. |
+| `BROWSER_START` | Compare the launch reason, environment hints and process evidence with a successful run. Check Edge availability and temporary folder access. |
 | `CONTEXT_START`, `INIT_REGISTRATION`, `NO_INIT` | Stop before interacting with the game. Check context and simulation setup. |
 | `LOCK_TIMEOUT`, `TIMEOUT`, assertion failure | Check the target, camera response and release timing. |
 | `FINAL_STATE`, `PAGE_ERROR` | Check all frames for errors, pending requests and remaining locks. |

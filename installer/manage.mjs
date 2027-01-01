@@ -33,6 +33,7 @@ const payload = [
   'src/mock.mjs',
   'examples/view.html',
   'runner/run.mjs',
+  'runner/lifecycle.mjs',
   'runner/scan.mjs',
   ...[
     'launch.cmd',

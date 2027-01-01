@@ -16,12 +16,30 @@ import { tmpdir, homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { channel } from 'node:diagnostics_channel'
+import { EventEmitter } from 'node:events'
+import { environment, launchError, monitorLaunch } from '../runner/lifecycle.mjs'
 import { scan } from '../runner/scan.mjs'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'guard-scan-'))
   t.after(() => rmSync(root, { recursive: true }))
   return root
+}
+
+function preflight(cwd, args, status = 1) {
+  const script = fileURLToPath(new URL('../runner/run.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, [script, ...args], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 10000
+  })
+  const output = result.stdout + result.stderr
+  assert.equal(result.status, status, output)
+  assert(!existsSync(join(cwd, 'test-results')))
+  assert.doesNotMatch(output, /guard-scan-|private-value/)
+  if (status) assert.match(output, /Scenario executed: No \| Browser started: No/)
+  return output
 }
 
 test('project review covers shared launchers, HTML and shell invocations, skipping generated output', (t) => {
@@ -35,6 +53,7 @@ test('project review covers shared launchers, HTML and shell invocations, skippi
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'playwright test' } }))
   writeFileSync(join(dir, 'check.cmd'), 'node.exe -e "example"')
   assert.equal(scan(dir), 3)
+  assert.match(preflight(dir, ['--scan', '.']), /SCAN_BLOCKED scope=project/)
   assert.throws(() => scan(homedir()), /Select a project/)
 })
 
@@ -52,6 +71,65 @@ test('review follows literal imports once, and flags missing or out-of-scope fil
   assert.equal(scan(entry), 1)
 })
 
+test('file review locates each browser import without printing source or module paths', (t) => {
+  const cwd = fixture(t)
+  mkdirSync(join(cwd, 'src'))
+  const names = ['a', 'b', 'b', 'c', 'c', 'd']
+  for (const name of new Set(names)) writeFileSync(join(cwd, 'src', name + '.js'), 'export {}')
+  const lines = [
+    'export default async function({page}) {',
+    '  await page.evaluate(async () => {',
+    ...names.map((name) => "    await import('/src/" + name + ".js')"),
+    '  })',
+    '}'
+  ]
+  writeFileSync(join(cwd, 'case.mjs'), lines.join('\r\n'))
+  preflight(cwd, ['--scan', '.'], 0)
+  const output = preflight(cwd, ['--scan', 'case.mjs'])
+  assert.match(output, /SCAN_BLOCKED scope=file/)
+  assert.match(output, /absolute/i)
+  assert.match(output, /browser(?! started:)/i)
+  assert.doesNotMatch(output, /\/src\/[a-d]\.js|await import/)
+  assert.deepEqual(
+    output.match(/EXTERNAL IMPORT case\.mjs:\d+:\d+/g),
+    names.map((_, i) => 'EXTERNAL IMPORT case.mjs:' + (i + 3) + ':19')
+  )
+  writeFileSync(join(cwd, 'case.mjs'), "import './src/a.js'")
+  preflight(cwd, ['--scan', 'case.mjs'], 0)
+})
+
+test('neither a direct import nor a lookalike page.evaluate authorizes an absolute path', (t) => {
+  const cwd = fixture(t)
+  writeFileSync(
+    join(cwd, 'case.mjs'),
+    "await import('/src/private-value.js')\n" +
+      'const page = { evaluate: fn => fn() }\n' +
+      "await page.evaluate(() => import('/src/private-value.js'))"
+  )
+  const output = preflight(cwd, ['--scan', 'case.mjs'])
+  assert.equal(output.match(/EXTERNAL IMPORT case\.mjs:/g)?.length, 2)
+  assert.match(output, /SCAN_BLOCKED scope=file/)
+})
+
+test('an incomplete scan is distinct from a review finding', (t) => {
+  const cwd = fixture(t)
+  const output = preflight(cwd, ['--scan', join(cwd, 'missing.mjs')])
+  assert.match(output, /SCAN_ERROR scope=file/)
+  assert.match(output, /Path not found/)
+  assert.doesNotMatch(output, /SCAN_BLOCKED/)
+})
+
+test('large scans cap displayed details without dropping findings or accepting the file', (t) => {
+  const cwd = fixture(t)
+  const line = "import('/src/private-value.js')\n"
+  writeFileSync(join(cwd, 'case.mjs'), line.repeat(53))
+  const output = preflight(cwd, ['--scan', 'case.mjs'])
+  assert.equal(output.match(/EXTERNAL IMPORT case\.mjs:/g)?.length, 50)
+  assert.match(output, /Details omitted: 3/)
+  assert.match(output, /findings: 53/)
+  assert.match(output, /SCAN_BLOCKED scope=file/)
+})
+
 test('the runner rejects a flagged helper before evaluating the scenario', (t) => {
   const cwd = fixture(t)
   writeFileSync(
@@ -59,23 +137,42 @@ test('the runner rejects a flagged helper before evaluating the scenario', (t) =
     "import fs from 'node:fs'; fs.writeFileSync('ran',''); await import('./helper.mjs')"
   )
   writeFileSync(join(cwd, 'helper.mjs'), "import 'playwright'")
-  const script = fileURLToPath(new URL('../runner/run.mjs', import.meta.url))
-  const result = spawnSync(process.execPath, [script, 'scenario.mjs'], {
-    cwd,
-    encoding: 'utf8',
-    timeout: 10000
-  })
-  assert.equal(result.status, 1)
-  assert.match(result.stdout, /REVIEW helper.mjs/)
-  assert.match(result.stdout, /Review the scenario/)
+  const output = preflight(cwd, ['scenario.mjs'])
+  assert.match(output, /REVIEW helper\.mjs:1:9/)
+  assert.match(output, /SCAN_BLOCKED scope=file/)
+  assert.match(output, /Review the scenario/)
   assert(!existsSync(join(cwd, 'ran')))
-  assert(!existsSync(join(cwd, 'test-results')))
 })
 
+function simulateChild(args, exitCode, signalCode = null) {
+  const child = Object.assign(new EventEmitter(), {
+    pid: process.pid,
+    spawnfile: 'msedge.exe',
+    exitCode,
+    signalCode,
+    spawnargs: [
+      ...args,
+      '--headless',
+      '--remote-debugging-pipe',
+      '--user-data-dir=' + join(tmpdir(), 'playwright_chromiumdev_profile-test12')
+    ]
+  })
+  channel('child_process').publish({ process: child })
+  child.emit('spawn')
+  child.emit('close')
+}
+
 // The child runs the production CLI against an in-memory stand-in. No browser or server.
-function fakeBrowser(policy) {
+function fakeBrowser(policy, { args }) {
   const fault = process.env.FIXTURE_FAULT
+  if (fault === 'nonzero') simulateChild(args, 1)
+  if (fault === 'signal') simulateChild(args, null, 'SIGTERM')
   if (fault === 'launch') throw Error('private-value')
+  if (fault === 'pipe')
+    throw Error(
+      'browserType.launch: Target page, context or browser has been closed\n' +
+        'crashpad TransactNamedPipe (0x6D) private-value'
+    )
   const state = { mode: 'mock', guarded: true, ok: true, errors: 0, pending: 0, locked: false }
   const main = { evaluate: () => state }
   const child = {
@@ -103,7 +200,9 @@ function fakeBrowser(policy) {
     },
     newPage: () => page,
     pages: () => [page],
-    close() {}
+    close() {
+      if (fault === 'context-close') throw Error('private-value')
+    }
   }
   return {
     version: () => 'fixture',
@@ -155,6 +254,7 @@ function runFixture(
   for (const file of [
     'package.json',
     'installer/diagnostics.mjs',
+    'runner/lifecycle.mjs',
     'runner/run.mjs',
     'runner/scan.mjs',
     'src/index.mjs',
@@ -168,8 +268,13 @@ function runFixture(
   stubPackage(
     cwd,
     'playwright',
-    `console.log('fixture-playwright')
-    export const chromium = { launch: () => (${fakeBrowser})(policy) }`
+    `import { channel } from 'node:diagnostics_channel'
+    import { EventEmitter } from 'node:events'
+    import { tmpdir } from 'node:os'
+    import { join } from 'node:path'
+    ${simulateChild}
+    console.log('fixture-playwright')
+    export const chromium = { launch: (options) => (${fakeBrowser})(policy, options) }`
   )
   stubPackage(
     cwd,
@@ -195,6 +300,7 @@ function runFixture(
     timeout: 10000
   })
   const expectFailure = Boolean(body || fault || setupError)
+  assert.doesNotMatch(result.stdout, /SCAN_BLOCKED|SCAN_ERROR|Scenario executed: No/)
   assert.equal(result.status, expectFailure ? 1 : 0, result.stderr + result.stdout)
   const out = join(cwd, 'test-results')
   const dirs = readdirSync(out)
@@ -232,6 +338,16 @@ test('a successful scenario writes only the verified result', (t) => {
   const result = runFixture(t, '')
   assert.deepEqual(result.audit, ['MOCK_READY', 'CLOSED'])
   assert.equal(result.frames.length, 2)
+  assert.equal(result.launches.length, 1)
+  assert.equal(result.launches[0].outcome, 'launched')
+  assert.equal(result.launches[0].process.state, 'unobserved')
+  assert.deepEqual(
+    result.shutdown.map((c) => [c.resource, c.outcome]),
+    [
+      ['context', 'closed'],
+      ['browser', 'closed']
+    ]
+  )
 })
 
 test('a Vite config stops setup before loading Vite or Playwright and explains the alternatives', (t) => {
@@ -308,6 +424,59 @@ test('import and launch failures cannot authorize a rerun', (t) => {
   const start = runFixture(t, '', { fault: 'launch' })
   assert.deepEqual(start.audit, ['BROWSER_START'])
   assert.equal(start.retryAfterFix, false)
+  assert.equal(start.launches[0].retry, 'disabled')
+})
+
+test('reject invalid launch options and block retries without owned process evidence', (t) => {
+  runFixture(t, '', { options: { retryLaunch: 'yes' }, setupError: 'INVALID_RETRY_OPTION' })
+  const result = runFixture(t, '', {
+    fault: 'pipe',
+    options: { files: {}, retryLaunch: true, video: true }
+  })
+  assert.deepEqual(result.audit, ['BROWSER_START'])
+  assert.equal(result.launches.length, 1)
+  const [attempt] = result.launches
+  assert.equal(attempt.reason, 'early-close')
+  assert.equal(attempt.brokenPipe, true)
+  assert.equal(attempt.crashpad, true)
+  assert.equal(attempt.timeoutMs, 30000)
+  assert.ok(attempt.elapsedMs >= 0)
+  assert.ok(['unconfirmed', 'environment'].includes(attempt.retry))
+  assert.deepEqual(result.shutdown, [])
+  assert.equal(result.finalCheck, 'not-run')
+  assert.equal(result.cleanup.browser, 'unconfirmed')
+  assert.equal(result.retryAfterFix, false)
+})
+
+test('an abnormal child exit overrides an apparently successful close', (t) => {
+  for (const fault of ['nonzero', 'signal']) {
+    const result = runFixture(t, '', { fault })
+    assert.deepEqual(result.audit, ['MOCK_READY', 'CLOSE_FAILED'])
+    assert.equal(result.category, 'cleanup')
+    assert.equal(result.cleanup.browser, 'unconfirmed')
+    assert.equal(result.retryAfterFix, false)
+    assert.equal(result.launches[0].process.signaled, fault === 'signal')
+  }
+})
+
+test('record the failed resource without losing the earlier scenario failure', (t) => {
+  const result = runFixture(t, "assert.fail('private-value')", {
+    fault: 'context-close',
+    options: {}
+  })
+  assert.deepEqual(result.audit, ['MOCK_READY', 'TEST_FAILED', 'CLOSE_FAILED'])
+  assert.equal(result.error.name, 'AssertionError')
+  assert.equal(result.category, 'cleanup')
+  assert.equal(result.finalCheck, 'passed')
+  assert.equal(result.retryAfterFix, false)
+  assert.deepEqual(
+    result.shutdown.map((c) => [c.resource, c.outcome]),
+    [
+      ['context', 'failed'],
+      ['browser', 'closed'],
+      ['server', 'closed']
+    ]
+  )
 })
 
 test('a test deadline is distinct from a scenario action timeout', (t) => {
@@ -331,4 +500,152 @@ test('an action timeout cannot mask a failed frame check, page error or failed c
   assert.ok(!close.audit.includes('CLOSED'))
   assert.equal(close.cleanup.browser, 'unconfirmed')
   assert.equal(close.retryAfterFix, false)
+})
+
+const earlyExit = 'browserType.launch: Target page, context or browser has been closed'
+
+test('startup hints omit environment values and raw browser output', () => {
+  const home = 'Z' + ':/private-value'
+  const local = home + '/AppData/Local'
+  const env = { USERPROFILE: home, LOCALAPPDATA: local, TEMP: local + '/Temp' }
+  assert.equal(environment(env, 'win32').profile, 'standard-paths')
+  assert.equal(environment({}, 'win32').profile, 'unknown')
+  for (const [extra, expected] of [
+    [{ TMP: home }, 'redirected'],
+    [{ TEMP: local + '/#!sandbox.test' }, 'sandbox-hint'],
+    [{ CODEX_SANDBOX: 'private-value' }, 'sandbox-hint']
+  ]) {
+    const result = environment({ ...env, ...extra }, 'win32')
+    assert.equal(result.profile, expected)
+    assert.doesNotMatch(JSON.stringify(result), /private-value/)
+  }
+  const error = Error(earlyExit + '\r\nprivate-value crashpad TransactNamedPipe (0x6D)')
+  assert.deepEqual(launchError(error), {
+    reason: 'early-close',
+    crashpad: true,
+    pipe: true,
+    brokenPipe: true
+  })
+  assert.equal(launchError(Error('TransactNamedPipe')).reason, 'pipe-error')
+})
+
+const exited = {
+  state: 'exited',
+  exitCode: 0,
+  signaled: false,
+  profile: 'removed',
+  processCheck: 'clear'
+}
+const launchOptions = { args: ['--headless'], timeout: 30000 }
+
+function launchFixture({
+  enabled = true,
+  profile = 'standard-paths',
+  status = {},
+  error = Error(earlyExit),
+  recover = false
+} = {}) {
+  const trace = { launches: [], environment: { profile }, audit: [] }
+  const markers = []
+  const checks = []
+  let stops = 0
+  const monitor = monitorLaunch(
+    {
+      launch({ args }) {
+        markers.push(args.at(-1))
+        if (recover && markers.length === 2) return { ready: true }
+        throw error
+      }
+    },
+    trace,
+    enabled,
+    () => ({
+      stop() {
+        stops++
+      },
+      inspect(check) {
+        checks.push(check)
+        return { ...exited, ...status }
+      }
+    })
+  )
+  return { trace, markers, checks, error, monitor, stops: () => stops }
+}
+
+test('retry a confirmed early exit once, with a fresh marker even if the retry fails', async () => {
+  for (const recover of [true, false]) {
+    const f = launchFixture({ recover })
+    const launch = f.monitor.engine.launch(launchOptions)
+    if (recover) {
+      assert.equal((await launch).ready, true)
+      f.trace.audit.push('CLOSE_TIMEOUT')
+      await f.monitor.finish()
+    } else {
+      await assert.rejects(launch, f.error)
+      assert.equal(f.trace.launches[1].retry, 'limit')
+    }
+    assert.equal(f.trace.launches[0].retry, 'retry-once')
+    assert.deepEqual(f.checks, [true, recover])
+    assert.equal(f.markers.length, 2)
+    assert.notEqual(f.markers[0], f.markers[1])
+    assert.equal(f.stops(), 2)
+    assert.doesNotMatch(JSON.stringify(f.trace), /pointer-lock-guard-run/)
+  }
+})
+
+test('neither browser log text nor partial process evidence can authorize a launch retry', async () => {
+  const unsafe = [
+    { enabled: false },
+    { error: Error(earlyExit + '\n' + 'x'.repeat(32768) + '<kill>') },
+    { error: Error(earlyExit, { cause: Error('private-value') }) },
+    { error: Object.assign(Error(earlyExit), { code: 'EIO' }) },
+    { error: Object.assign(Error(earlyExit), { signal: 'SIGTERM' }) },
+    ...['sandbox-hint', 'redirected', 'unknown'].map((profile) => ({ profile })),
+    ...['private-value', 'EACCES', 'ENOENT', 'timeout', 'cleanup failed'].map((message) => ({
+      error: Error(message === 'private-value' ? message : earlyExit + '\n' + message)
+    })),
+    ...[
+      { state: 'unobserved' },
+      { state: 'ambiguous' },
+      { state: 'running' },
+      { state: 'closing' },
+      { exitCode: 1 },
+      { signaled: true },
+      { profile: 'unknown' },
+      { profile: 'present' },
+      { processCheck: 'present' },
+      { processCheck: 'unknown' },
+      { processCheck: undefined }
+    ].map((status) => ({ status }))
+  ]
+  for (const options of unsafe) {
+    const f = launchFixture(options)
+    await assert.rejects(f.monitor.engine.launch(launchOptions), f.error)
+    assert.equal(f.markers.length, 1)
+    assert.equal(f.stops(), 1)
+    assert.doesNotMatch(JSON.stringify(f.trace), /private-value/)
+  }
+})
+
+test('overlapping launches observe only their own marked Edge child without starting a process', async () => {
+  async function simulate(exitCode) {
+    const trace = { audit: [], environment: {}, launches: [] }
+    const monitor = monitorLaunch(
+      {
+        async launch({ args }) {
+          await Promise.resolve()
+          simulateChild(args, exitCode)
+          return {}
+        }
+      },
+      trace,
+      false
+    )
+    await monitor.engine.launch(launchOptions)
+    const observed = await monitor.finish()
+    assert.equal(observed.state, 'exited')
+    assert.equal(observed.exitCode, exitCode)
+    assert.doesNotMatch(JSON.stringify(trace), /dev_profile|--headless|msedge\.exe/)
+  }
+  await Promise.all([simulate(0), simulate(1)])
 })

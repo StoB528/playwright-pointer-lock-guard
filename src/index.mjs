@@ -80,28 +80,67 @@ function validTimeout(ms) {
   return Number.isInteger(ms) && ms > 0 && ms <= 2147483647
 }
 
-// A missed deadline reports incomplete cleanup. It cannot cancel Playwright's close.
-async function closeWithin(resource, label, ms) {
+// The task always resolves to a status. An elapsed deadline returns undefined.
+async function observeClose(task, ms) {
   let timer
   try {
-    await Promise.race([
-      Promise.resolve().then(() => resource.close()),
-      new Promise((_, reject) => {
-        timer = setTimeout(
-          () =>
-            reject(
-              new MockFailure('CLOSE_TIMEOUT', Error(label + '.close() exceeded ' + ms + ' ms'))
-            ),
-          ms
-        )
+    return await Promise.race([
+      task,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, ms)
       })
     ])
-  } catch (error) {
-    if (error instanceof MockFailure) throw error
-    throw new MockFailure('CLOSE_FAILED', error)
   } finally {
     clearTimeout(timer)
   }
+}
+
+function trackCleanup(options, timeoutMs) {
+  const observations = []
+  let onClose
+  try {
+    onClose = options?.onClose
+  } catch {}
+  async function closeWithin(target, resource) {
+    const started = performance.now()
+    function report(outcome, late) {
+      if (!onClose) return
+      const elapsedMs = Math.round(performance.now() - started)
+      const record = { resource, outcome, elapsedMs, timeoutMs }
+      if (late) record.late = late
+      try {
+        Promise.resolve(onClose.call(options, record)).catch(() => {})
+      } catch {}
+    }
+    const task = Promise.resolve()
+      .then(async () => {
+        await target.close()
+        if (resource === 'browser' && target.isConnected() !== false)
+          throw Error('Browser disconnection unconfirmed')
+      })
+      .then(
+        () => ({ outcome: 'closed' }),
+        (cause) => ({ outcome: 'failed', cause })
+      )
+    const result = await observeClose(task, timeoutMs)
+    if (!result) {
+      // Fail immediately so cleanup of other resources can proceed. Only observe
+      // the original promise. A late close cannot turn a timeout into success.
+      if (onClose)
+        observations.push(
+          observeClose(task, Math.min(2000, timeoutMs)).then((later) =>
+            report('timeout', later?.outcome ?? 'pending')
+          )
+        )
+      throw new MockFailure(
+        'CLOSE_TIMEOUT',
+        Error(resource + '.close() exceeded ' + timeoutMs + ' ms')
+      )
+    }
+    report(result.outcome)
+    if (result.outcome === 'failed') throw new MockFailure('CLOSE_FAILED', result.cause)
+  }
+  return { closeWithin, observations }
 }
 
 async function inspectFrames(frames, id) {
@@ -154,6 +193,7 @@ export async function withGuard(chromium, options, run) {
   const auditFailure = (code) => audit(failures.has(code) ? code : 'INTEGRITY')
   const closers = new Set()
   const closeTimeout = options?.closeTimeoutMs ?? 10000
+  const { closeWithin, observations } = trackCleanup(options, closeTimeout)
   let browser,
     timer,
     fatal,
@@ -227,7 +267,7 @@ export async function withGuard(chromium, options, run) {
       // caller forgot to await close(). Failed attempts remain visible to cleanup.
       function close() {
         if (!closeTask) {
-          closeTask = closeWithin(context, 'context', closeTimeout)
+          closeTask = closeWithin(context, 'context')
           closeTask.then(
             () => closers.delete(close),
             (error) => abort(error.code, error.cause)
@@ -382,12 +422,12 @@ export async function withGuard(chromium, options, run) {
       .map((outcome) => outcome.reason)
     if (browser) {
       try {
-        await closeWithin(browser, 'browser', closeTimeout)
-        if (browser.isConnected()) throw Error('Browser still connected')
+        await closeWithin(browser, 'browser')
       } catch (error) {
         failed.push(error instanceof MockFailure ? error : new MockFailure('CLOSE_FAILED', error))
       }
     }
+    await Promise.all(observations)
     if (failed.length) {
       for (const code of new Set(failed.map((error) => error.code))) {
         if (code !== thrown?.code) auditFailure(code)

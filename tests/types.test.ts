@@ -9,6 +9,7 @@ import {
   moveRelative,
   requireLock,
   withGuard,
+  type CloseReport,
   type FinalVerification,
   type GuardContext,
   type GuardOptions,
@@ -31,6 +32,10 @@ export function memoryExample(events: string[]): Promise<number> {
       channel: 'msedge',
       timeoutMs: 60000,
       closeTimeoutMs: 5000,
+      onClose(record: CloseReport) {
+        events.push(record.resource, record.outcome)
+        if (record.outcome === 'timeout') events.push(record.late)
+      },
       onStage: (name) => events.push(name),
       onEvent: (code) => events.push(code)
     },

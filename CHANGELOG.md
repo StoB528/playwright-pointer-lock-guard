@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2
+
+- Show scan findings with file names, reasons and source locations when available. Distinguish `SCAN_BLOCKED` from `SCAN_ERROR` and document when to correct a finding and scan again.
+- Report launch attempts, timing, environment hints and the observed Edge process state in local runner results.
+- Distinguish context, browser and server shutdown. Record late completion without clearing a missed deadline.
+- Support one opt-in launch retry before page creation after a confirmed clean early exit on Windows. Never replay a scenario automatically.
+- Clarify read-only diagnosis and retry limits in the installed Codex instructions.
+
 ## 0.1.1
 
 - Save a local `failed.json` for failed runner scenarios, including the stage, error type, guard events and cleanup status. Successful runs still produce only `verified.json`.
