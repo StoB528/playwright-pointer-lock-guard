@@ -64,12 +64,26 @@ node.exe $runner scenario.mjs
 
 | Use case | Configuration |
 | --- | --- |
-| Vite project | Omit `files` and `origin`. The runner starts the project's Vite on loopback without custom config. |
+| Vite project | Omit `files` and `origin`. The runner starts the project's Vite on loopback. Check for a project config first. |
 | Existing local test server | Set `options.origin` to `'http://127.0.0.1:5173'` or your own loopback address. Routing disables HTTP caching. |
 | Parallel tests | Give each run its own server and output directory. Pass the same instructions and runner path to delegated agents. |
 | Recording or touch | Set `video: true` or `hasTouch: true`. Video requires Playwright's recording dependencies. |
 
 Other options include `path`, `viewport` and `timeoutMs`. Save artifacts under the scenario's `dir`. See [compatibility limits](playwright.md#compatibility-and-tradeoffs).
+
+### Projects with a Vite config
+
+The built-in server stops before loading Vite if the game root contains a name matching `vite.config.*`. The terminal and `failed.json` report `VITE_CONFIG_FOUND`. Review the config and choose one setup for the scenario.
+
+| What the test needs | Scenario option |
+| --- | --- |
+| Self-contained HTML | Use `options.files` as in the [example](#example-scenario). |
+| Project plugins, aliases or other custom behavior | Use `options.origin` with a dedicated, reviewed server on `127.0.0.1` that provides that behavior. |
+| Standard Vite transforms only | Set `export const options = { ignoreViteConfig: true }`. |
+
+The last option skips only the filename check. The built-in server still disables Vite config and environment file loading and applies the same HTML protection and sandbox headers. This test cannot verify behavior that depends on the omitted config. Keep the project config in place.
+
+The default is `false`. A non-boolean value or combining `true` with `files` or `origin` produces `INVALID_VITE_OPTION`. Both Vite setup errors stop before browser launch and set `retryAfterFix: false`.
 
 ## Check the result
 
@@ -86,7 +100,22 @@ Other options include `path`, `viewport` and `timeoutMs`. Save artifacts under t
 
 Call `await ctx.verify(page)` after navigation or reload. Wait for release before navigating or closing a page. Keep the original page open for the final check. Uncaught errors can fail a run even if the affected page has closed.
 
-If a check fails, **stop**. Keep the output for diagnosis. Never retry in an unguarded browser or attach to an existing session.
+## Failed runs
+
+Look for `test-results/guard-*/failed.json` in the directory printed for **this run**. A failed scenario exits with code 1. Only a successful run produces `verified.json`. The runner never starts another attempt on its own.
+
+| Field | What it tells you |
+| --- | --- |
+| `stage`, `category` | Where the run stopped and whether to investigate setup, the scenario, the guard, cleanup or output. |
+| `error` | Error type and a short reason, plus a code and scenario location when available. A separate `scenarioError` preserves the original error type if final checks also fail. |
+| `audit`, `finalCheck`, `cleanup` | Guard events, the final inspection of all open frames and shutdown status. `CLOSED` alone cannot prove the game released its lock. |
+| `retryAfterFix` | Whether a corrected scenario may run again with the guard. |
+
+For example, a timeout waiting for a control can leave the mock healthy. If the current report says `retryAfterFix: true`, identify and fix the cause, scan again and run a fresh guarded test. This is limited to scenario assertions and action timeouts that pass the final checks and cleanup. An expired test deadline, pending operation, remaining lock or uncaught page error blocks this path.
+
+**Stop and report** if the cause is unclear, the report is missing, a guard or cleanup check failed, or `retryAfterFix` is false. Never retry unchanged, attach to an existing session or bypass the guard.
+
+Scans and input checks happen before a run directory exists. Keep the terminal output for those failures, abrupt exits and write errors. The JSON omits exception messages, stack traces, URLs and paths. Keep test artifacts private and remove old run directories when no longer needed.
 
 ## Installation options
 
@@ -110,7 +139,7 @@ Use the same Windows account and Codex home throughout. The installed folder inc
 
 ## Logs
 
-The command prints its log path. Check the last step, first error, `Caused by` lines and exit code. The guard keeps up to 20 logs of up to 128 KiB each, locally.
+The Windows setup and maintenance commands print their log paths. Check the last step, first error, `Caused by` lines and exit code. The guard keeps up to 20 command logs of up to 128 KiB each, locally.
 
 Keep logs, backups and recordings private. Filters can miss sensitive details. npm has its own logs. If logging fails, check permissions and free space before retrying.
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- Save a local `failed.json` for failed runner scenarios, including the stage, error type, guard events and cleanup status. Successful runs still produce only `verified.json`.
+- Check open pages and frames after a scenario exception. Distinguish a failed assertion or action timeout from a guard failure, an expired test deadline or incomplete cleanup.
+- Explain when a corrected test can run again under the guard. The runner never retries automatically.
+- Report `VITE_CONFIG_FOUND` with setup options. After reviewing a project's Vite config, use `ignoreViteConfig: true` to run a test that does not need it.
+- Keep `.env` loading disabled without a deprecation warning on Vite 8.
+
 ## 0.1.0
 
 First public version.

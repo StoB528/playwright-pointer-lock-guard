@@ -1,14 +1,14 @@
 # playwright-pointer-lock-guard
 
 [![Guard checks](https://github.com/StoB528/playwright-pointer-lock-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/StoB528/playwright-pointer-lock-guard/actions/workflows/ci.yml)
-[![Release v0.1.0](https://img.shields.io/badge/release-v0.1.0-blue)](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.0)
+[![Release v0.1.1](https://img.shields.io/badge/release-v0.1.1-blue)](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.1)
 [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Test a browser game's camera controls without capturing the desktop cursor.**
 
 Even a headless game test can leave the Windows cursor stuck in a small rectangle. This library simulates Pointer Lock inside Playwright while keeping your game's input code unchanged.
 
-**[Download v0.1.0 ZIP](https://github.com/StoB528/playwright-pointer-lock-guard/releases/download/v0.1.0/playwright-pointer-lock-guard-v0.1.0.zip)** · [Release notes and SHA-256](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.0) · [Windows investigation](INVESTIGATION.md)
+**[Download v0.1.1 ZIP](https://github.com/StoB528/playwright-pointer-lock-guard/releases/download/v0.1.1/playwright-pointer-lock-guard-v0.1.1.zip)** · [Release notes and SHA-256](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.1) · [Windows investigation](INVESTIGATION.md)
 
 ## Quick start
 
@@ -29,7 +29,7 @@ The installer backs up your personal `AGENTS.md` if present and adds a marked se
 | Check the installation and run a simulated test in Edge | `Verify.cmd` |
 | Remove the runner and its instructions after stopping tests | `Uninstall.cmd` |
 
-Both maintenance commands are in `%LOCALAPPDATA%\PlaywrightPointerLockGuard`. [Setup, logs and recovery](docs/runner.md)
+Both maintenance commands are in `%LOCALAPPDATA%\PlaywrightPointerLockGuard`. [Setup, logs and recovery](docs/runner.md) · [Projects with a Vite config](docs/runner.md#projects-with-a-vite-config)
 
 ### Playwright without Codex
 
@@ -43,14 +43,14 @@ npm run demo -- msedge
 To use the library in another project, build the local package with `npm pack --ignore-scripts`. Then run this in your test project, adjusting the path as needed.
 
 ```sh
-npm install --save-dev playwright@1.65.1 ../playwright-pointer-lock-guard/playwright-pointer-lock-guard-0.1.0.tgz
+npm install --save-dev playwright@1.65.1 ../playwright-pointer-lock-guard/playwright-pointer-lock-guard-0.1.1.tgz
 ```
 
 [See a `withGuard` example](docs/playwright.md#example)
 
 ## Test coverage
 
-The v0.1.0 desktop tests used **headless Microsoft Edge 159.0.4402.78**, Playwright 1.65.1 and Node.js 22.21.0.
+The results below are for **v0.1.0**. Desktop tests used headless Microsoft Edge 159.0.4402.78, Playwright 1.65.1 and Node.js 22.21.0. The v0.1.1 runner tests use a browser stand-in to exercise failure reporting.
 
 | Environment | Checks |
 | --- | --- |
@@ -69,7 +69,7 @@ The v0.1.0 desktop tests used **headless Microsoft Edge 159.0.4402.78**, Playwri
 
 The guard installs the simulation before game scripts run. An extra browser sandbox policy blocks native Pointer Lock in the test page. Tests can request a lock, move the camera and release the lock.
 
-- Only trusted tests using the runner or `withGuard` are covered. If a check fails, stop and [troubleshoot](docs/runner.md#interrupted-changes). Never retry unguarded.
+- Only trusted tests using the runner or `withGuard` are covered. Check the [failure report](docs/runner.md#failed-runs) if a test fails. Stop on guard or cleanup failures. Never retry unguarded.
 - Synthetic events cannot verify native permissions, cursor hiding or physical input. See [compatibility limits](docs/playwright.md#compatibility-and-tradeoffs).
 - The guard has no telemetry. Installation normally uses npm. Games and browsers can still access the network.
 

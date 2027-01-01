@@ -150,6 +150,8 @@ export async function withGuard(chromium, options, run) {
       ;(options.onEvent ?? ((s) => console.info('[pointer-lock]', s)))(code)
     } catch {}
   }
+  // A caller can construct a MockFailure with arbitrary text. Only emit known codes.
+  const auditFailure = (code) => audit(failures.has(code) ? code : 'INTEGRITY')
   const closers = new Set()
   const closeTimeout = options?.closeTimeoutMs ?? 10000
   let browser,
@@ -370,7 +372,7 @@ export async function withGuard(chromium, options, run) {
     check()
   } catch (err) {
     thrown = fatal ?? (err instanceof Error ? err : new MockFailure('TEST_FAILED'))
-    if (!fatal) audit(err instanceof MockFailure ? err.code : 'TEST_FAILED')
+    if (!fatal) auditFailure(err instanceof MockFailure ? err.code : 'TEST_FAILED')
   } finally {
     closing = true
     clearTimeout(timer)
@@ -388,7 +390,7 @@ export async function withGuard(chromium, options, run) {
     }
     if (failed.length) {
       for (const code of new Set(failed.map((error) => error.code))) {
-        if (code !== thrown?.code) audit(code)
+        if (code !== thrown?.code) auditFailure(code)
       }
       thrown ??= failed[0]
     } else if (browser) {
