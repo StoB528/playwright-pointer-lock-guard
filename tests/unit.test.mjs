@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once as emitted } from 'node:events'
+import { createConnection, createServer, Server } from 'node:net'
 import { runInNewContext } from 'node:vm'
 import { installPointerLockMock } from '../src/mock.mjs'
 import { withGuard } from '../src/index.mjs'
@@ -195,10 +196,10 @@ test('guard UTF-8 HTML buffers and preserve binary assets', async () => {
     }
   })
   const serve = createResponder(source, 'id')
-  const request = (path, resource = 'document') =>
+  const request = (path, resource = 'document', origin = source.origin) =>
     serve({
       request: () => ({
-        url: () => source.origin + path,
+        url: () => origin + path,
         method: () => 'GET',
         isNavigationRequest: () => resource === 'document',
         resourceType: () => resource
@@ -211,6 +212,136 @@ test('guard UTF-8 HTML buffers and preserve binary assets', async () => {
   await assert.rejects(request('/invalid'), { code: 'DOC_UNSUPPORTED' })
   await assert.rejects(request('/asset'), { code: 'DOC_UNSUPPORTED' })
   assert.deepEqual((await request('/asset', 'image')).body, bytes)
+  await assert.rejects(request('/asset', 'image', 'https://127.0.0.1'), { code: 'ROUTE_DENIED' })
+})
+
+test('loopbackFiles is an explicit boolean for in-memory files only', async () => {
+  const { engine } = fixture()
+  const origins = ['http://127.0.0.1:5173']
+  for (const options of [{ files: {} }, { files: {}, loopbackFiles: false }, { origins }]) {
+    const closed = []
+    const origin = await withGuard(
+      engine,
+      { ...options, onEvent() {}, onClose: (r) => closed.push(r.resource) },
+      (guard) => guard.origin
+    )
+    assert.equal(origin, options.files ? 'https://mock.invalid' : origins[0])
+    assert.deepEqual(closed, ['browser'])
+  }
+  for (const options of [
+    { origins, loopbackFiles: true },
+    { origins, loopbackFiles: false },
+    { files: {}, loopbackFiles: 'true' },
+    { files: {}, loopbackFiles: null }
+  ]) {
+    await assert.rejects(
+      withGuard({}, { ...options, onEvent() {} }, () => {}),
+      { code: 'CONFIG' }
+    )
+  }
+})
+
+const loopback = { files: {}, loopbackFiles: true, onEvent() {} }
+async function bindFilePort(origin) {
+  assert.match(origin, /^https:\/\/127\.0\.0\.1:[1-9]\d*$/)
+  const server = createServer((socket) => socket.destroy())
+  server.listen({ host: '127.0.0.1', port: Number(new URL(origin).port), exclusive: true })
+  await emitted(server, 'listening')
+  await new Promise((resolve) => server.close(resolve))
+}
+
+test('overlapping file guards reserve separate origins and reject cross-run navigation', async () => {
+  const closed = []
+  const first = await withGuard(
+    fixture().engine,
+    { ...loopback, onClose: (r) => closed.push([r.resource, r.outcome]) },
+    async (guard) => {
+      await assert.rejects(bindFilePort(guard.origin), { code: 'EADDRINUSE' })
+      let second
+      await assert.rejects(
+        withGuard(fixture().engine, loopback, async (other) => {
+          second = other.origin
+          assert.notEqual(second, guard.origin)
+          const ctx = await other.newContext()
+          await ctx.open(guard.origin)
+        }),
+        { code: 'ROUTE_DENIED' }
+      )
+      await bindFilePort(second)
+      return guard.origin
+    }
+  )
+  assert.deepEqual(closed, [
+    ['browser', 'closed'],
+    ['file-port', 'closed']
+  ])
+  await bindFilePort(first)
+})
+
+test('the file port drops TCP connections without serving content', async () => {
+  await withGuard(fixture().engine, loopback, async (guard) => {
+    const socket = createConnection(Number(new URL(guard.origin).port), '127.0.0.1')
+    socket.setTimeout(5000, () => socket.destroy(Error('File port did not close')))
+    try {
+      await emitted(socket, 'connect')
+      socket.resume()
+      await emitted(socket, 'close').catch((error) => assert.equal(error.code, 'ECONNRESET'))
+      assert.equal(socket.bytesRead, 0)
+    } finally {
+      socket.destroy()
+    }
+  })
+})
+
+test('browser close failure still releases the file port and fails the run', async () => {
+  for (const code of ['CLOSE_FAILED', 'CLOSE_TIMEOUT']) {
+    const { browser, run, events } = fixture()
+    browser.close = async () => {
+      if (code === 'CLOSE_FAILED') throw Error('close failed')
+      await new Promise(() => {})
+    }
+    const reports = []
+    await assert.rejects(
+      run(() => {}, {
+        loopbackFiles: true,
+        closeTimeoutMs: 50,
+        onClose: (record) => reports.push(record)
+      }),
+      { code }
+    )
+    assert.equal(reports.find((r) => r.resource === 'file-port').outcome, 'closed')
+    assert.ok(!events.includes('CLOSED'))
+  }
+})
+
+test('a failed port reservation stops before browser launch', async (t) => {
+  const denied = Object.assign(Error('fixture'), { code: 'EACCES' })
+  t.mock.method(Server.prototype, 'listen', function () {
+    queueMicrotask(() => this.emit('error', denied))
+    return this
+  })
+  const { engine } = fixture()
+  const launch = t.mock.method(engine, 'launch')
+  await assert.rejects(
+    withGuard(engine, loopback, () => {}),
+    (error) => error.code === 'FILE_PORT' && error.cause === denied
+  )
+  assert.equal(launch.mock.callCount(), 0)
+})
+
+test('launch failure still releases the file port', async () => {
+  const closed = []
+  const engine = {
+    launch() {
+      throw Error('fixture failure')
+    }
+  }
+  const options = { ...loopback, onClose: (r) => closed.push([r.resource, r.outcome]) }
+  await assert.rejects(
+    withGuard(engine, options, () => {}),
+    { code: 'BROWSER_START' }
+  )
+  assert.deepEqual(closed, [['file-port', 'closed']])
 })
 test('no implicit real mode, unapproved origins and schemes fail closed', async () => {
   const silent = { onEvent() {} }

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 
 // Keep these restrictions in an additional policy, never relax a site's policy.
 export const policy =
@@ -13,7 +15,25 @@ export class MockFailure extends Error {
   }
 }
 
-export function sourceFor({ origins, files }) {
+// Keep other services off this origin while Playwright serves the files.
+// Never read or serve data over the reserved socket.
+export async function reserveFilePort(source, onError) {
+  const server = createServer({ pauseOnConnect: true }, (socket) => socket.destroy())
+  server.listen({ host: '127.0.0.1', port: 0, exclusive: true })
+  await once(server, 'listening')
+  server.on('error', onError)
+  server.unref()
+  source.origin = 'https://127.0.0.1:' + server.address().port
+  source.origins = new Set([source.origin])
+  return {
+    close: () =>
+      new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+  }
+}
+
+export function sourceFor({ origins, files, loopbackFiles }) {
+  if (loopbackFiles !== undefined && (typeof loopbackFiles !== 'boolean' || !files))
+    throw new MockFailure('CONFIG')
   if (files && !origins && typeof files === 'object' && !Array.isArray(files)) {
     return {
       origin: memoryOrigin,

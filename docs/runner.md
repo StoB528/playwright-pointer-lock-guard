@@ -56,7 +56,7 @@ Save this as `scenario.mjs` beside a trusted, self-contained `index.html`. This 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-export const options = { files: { '/': readFileSync('index.html', 'utf8') } }
+export const options = { files: { '/': readFileSync('index.html', 'utf8') }, loopbackFiles: true }
 
 export default async function ({ page, ctx, requireLock, moveRelative, inspectMock }) {
   await ctx.verify(page)
@@ -76,6 +76,8 @@ Review scenarios before running them. They execute as local Node.js programs.
 ```powershell
 node.exe $runner scenario.mjs
 ```
+
+The example, `Install.cmd` and `Verify.cmd` use [loopback files](playwright.md#loopback-files) to reduce Edge shutdown delays. This requires permission to reserve a temporary TCP port on `127.0.0.1`. Omit `loopbackFiles` in scenarios that rely on `mock.invalid`.
 
 ### Other setups
 
@@ -145,7 +147,9 @@ Read-only investigation is allowed even when `retryAfterFix` is false. Check the
 | `environment.profile` | `sandbox-hint`, `redirected`, `standard-paths` or `unknown`. This summarizes environment flags and Windows profile and temporary paths. It cannot establish which policies apply. |
 | `launches` | One entry per Edge launch with timing, outcome and, on failure, a reason and available pipe or Crashpad indicators. A broken pipe alone cannot establish why Edge exited. |
 | `launches[].process` | The marked headless Edge child observed by Node. Check its state, exit code, signal indicator and temporary profile status. `unobserved` means no matching child was identified. |
-| `shutdown` | Separate context, browser and built-in server outcomes with elapsed time and deadlines. A context or browser timeout may have a late outcome. Even a late close still fails the run. |
+| `shutdown` | Separate context, browser, reserved file port (`file-port`) and built-in server outcomes with elapsed time and deadlines. A timeout may have a late outcome. Even a late close still fails the run. |
+
+If `FILE_PORT` appears, check whether local TCP binding is available. The runner never switches to a shared port. `INVALID_LOOPBACK_FILES` means the option needs a boolean and a `files` map.
 
 The runner observes the specific child it launched. It can also ask Windows PowerShell for a read-only snapshot of that process ID and its direct children after a close failure or when evaluating a retry. `processCheck` can be `present`, `clear` or `unknown`. This check cannot rule out every detached descendant. It never stops a process.
 

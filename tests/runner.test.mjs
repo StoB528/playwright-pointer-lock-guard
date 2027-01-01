@@ -350,6 +350,24 @@ test('a successful scenario writes only the verified result', (t) => {
   )
 })
 
+test('loopbackFiles applies only to files and releases its port after the browser', (t) => {
+  const result = runFixture(t, '', { options: { files: {}, loopbackFiles: true } })
+  assert.deepEqual(
+    result.shutdown.map((c) => [c.resource, c.outcome]),
+    [
+      ['context', 'closed'],
+      ['browser', 'closed'],
+      ['file-port', 'closed']
+    ]
+  )
+  for (const options of [
+    { loopbackFiles: true },
+    { loopbackFiles: 'true', files: {} },
+    { loopbackFiles: false, origin: 'http://127.0.0.1:5173' }
+  ])
+    runFixture(t, '', { options, setupError: 'INVALID_LOOPBACK_FILES' })
+})
+
 test('a Vite config stops setup before loading Vite or Playwright and explains the alternatives', (t) => {
   for (const options of [{}, { ignoreViteConfig: false }]) {
     runFixture(t, '', { options, config: 'vite.config.js', setupError: 'VITE_CONFIG_FOUND' })

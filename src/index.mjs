@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { installPointerLockMock } from './mock.mjs'
-import { sourceFor, createResponder, policy, MockFailure, siteKey } from './documents.mjs'
+import {
+  sourceFor,
+  createResponder,
+  policy,
+  MockFailure,
+  siteKey,
+  reserveFilePort
+} from './documents.mjs'
 export { createTestSite } from './documents.mjs'
 export { MockFailure }
 
@@ -20,6 +27,7 @@ const failures = new Set([
   'CLOSE_FAILED',
   'CLOSE_TIMEOUT',
   'BROWSER_START',
+  'FILE_PORT',
   'CONTEXT_START',
   'MODE_DENIED',
   'CONFIG',
@@ -195,6 +203,7 @@ export async function withGuard(chromium, options, run) {
   const closeTimeout = options?.closeTimeoutMs ?? 10000
   const { closeWithin, observations } = trackCleanup(options, closeTimeout)
   let browser,
+    filePort,
     timer,
     fatal,
     rejectFailure,
@@ -228,6 +237,14 @@ export async function withGuard(chromium, options, run) {
     const key = siteKey(options.site, source)
     const timeout = options.timeoutMs ?? 60000
     if (!validTimeout(timeout) || !validTimeout(closeTimeout)) throw new MockFailure('CONFIG')
+    if (source.files && options.loopbackFiles === true) {
+      stage('Reserve loopback port for in-memory files')
+      try {
+        filePort = await reserveFilePort(source, (error) => abort('FILE_PORT', error))
+      } catch (error) {
+        throw new MockFailure('FILE_PORT', error)
+      }
+    }
     stage('Launch headless browser (30s)')
     try {
       browser = await chromium.launch({
@@ -239,6 +256,7 @@ export async function withGuard(chromium, options, run) {
     } catch (error) {
       throw new MockFailure('BROWSER_START', error)
     }
+    check()
 
     async function newContext(settings = {}) {
       check()
@@ -420,9 +438,13 @@ export async function withGuard(chromium, options, run) {
     const failed = closed
       .filter((outcome) => outcome.status === 'rejected')
       .map((outcome) => outcome.reason)
-    if (browser) {
+    for (const [target, resource] of [
+      [browser, 'browser'],
+      [filePort, 'file-port']
+    ]) {
+      if (!target) continue
       try {
-        await closeWithin(browser, 'browser')
+        await closeWithin(target, resource)
       } catch (error) {
         failed.push(error instanceof MockFailure ? error : new MockFailure('CLOSE_FAILED', error))
       }

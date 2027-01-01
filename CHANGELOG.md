@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Use a reserved loopback port for the Windows installation and verification samples to reduce slow Edge shutdowns.
+- Add `loopbackFiles: true` for self-contained tests in the runner and `withGuard`. Existing `files` tests keep their original URL by default.
+- Report port cleanup separately as `file-port`. The browser timeout and Pointer Lock checks are unchanged.
+
 ## 0.1.2
 
 - Show scan findings with file names, reasons and source locations when available. Distinguish `SCAN_BLOCKED` from `SCAN_ERROR` and document when to correct a finding and scan again.

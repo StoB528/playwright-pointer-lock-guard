@@ -41,7 +41,15 @@ async function check(index) {
     const dirs = fs.readdirSync(out)
     assert.equal(dirs.length, 1)
     const result = join(out, dirs[0], 'verified.json')
-    const { audit, state: s, frames, pages } = JSON.parse(fs.readFileSync(result))
+    const { audit, state: s, frames, pages, shutdown } = JSON.parse(fs.readFileSync(result))
+    assert.deepEqual(
+      shutdown.map((r) => [r.resource, r.outcome]),
+      [
+        ['context', 'closed'],
+        ['browser', 'closed'],
+        ['file-port', 'closed']
+      ]
+    )
     assert.equal(pages, 1)
     assert.deepEqual(frames, [s])
     assert.equal(s.pending, 0)

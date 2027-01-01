@@ -10,6 +10,7 @@ import {
   requireLock,
   withGuard,
   type CloseReport,
+  type LoopbackCloseReport,
   type FinalVerification,
   type GuardContext,
   type GuardOptions,
@@ -28,12 +29,14 @@ export function memoryExample(events: string[]): Promise<number> {
     chromium,
     {
       files,
+      loopbackFiles: true,
       mode: 'mock',
       channel: 'msedge',
       timeoutMs: 60000,
       closeTimeoutMs: 5000,
-      onClose(record: CloseReport) {
+      onClose(record: LoopbackCloseReport) {
         events.push(record.resource, record.outcome)
+        if (record.resource === 'file-port') events.push('loopback cleanup')
         if (record.outcome === 'timeout') events.push(record.late)
       },
       onStage: (name) => events.push(name),
@@ -69,12 +72,39 @@ export function serverExample(response: ServerResponse): Promise<string> {
 
 export async function rejectedUses(context: GuardContext, page: Page) {
   const use = (options: GuardOptions) => withGuard(chromium, options, () => {})
+  // Existing consumers can exhaustively handle the two original resources.
+  const counts: Record<CloseReport['resource'], number> = { browser: 0, context: 0 }
+  use({
+    files,
+    onClose(record) {
+      counts[record.resource]++
+    }
+  })
+  use({
+    origins: ['https://example.invalid'],
+    onClose(record) {
+      counts[record.resource]++
+    }
+  })
+  use({
+    files,
+    loopbackFiles: true,
+    onClose(record) {
+      if (record.resource !== 'file-port') counts[record.resource]++
+    }
+  })
+  // @ts-expect-error The opt-in can report a file port as well.
+  use({ files, loopbackFiles: true, onClose(_record: CloseReport) {} })
   // @ts-expect-error Choose a fixture map or an origin list.
   use({})
   // @ts-expect-error The sources are mutually exclusive.
   use({ files, origins: ['https://example.invalid'] })
   // @ts-expect-error A paired server requires an origin.
   use({ files, site: createTestSite() })
+  // @ts-expect-error The loopback option applies only to files, even when false.
+  use({ origins: ['http://127.0.0.1:8080'], loopbackFiles: false })
+  // @ts-expect-error The loopback option must be boolean.
+  use({ files, loopbackFiles: 'true' })
   // @ts-expect-error Native pointer lock is unavailable.
   use({ files, mode: 'native' })
   // @ts-expect-error The guard controls CSP enforcement.

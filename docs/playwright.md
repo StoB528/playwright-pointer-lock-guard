@@ -57,6 +57,16 @@ TypeScript projects using NodeNext can import `GuardOptions`, `GuardContext`, `M
 
 Use UTF-8 HTML starting with `<!doctype html>`. HTML buffers may include a UTF-8 byte order mark. Invalid UTF-8 stops navigation with `DOC_UNSUPPORTED`. Only use trusted endpoints. Network requests can still leave the machine.
 
+### Loopback files
+
+If Edge takes several seconds to close after a short test, try `{ files: { '/': html }, loopbackFiles: true }` in the runner or `withGuard`. This helped on one Windows PC. Omit the option to keep the default `mock.invalid` origin.
+
+Playwright still serves files from memory. The guard reserves a temporary TCP port on `127.0.0.1`, drops incoming connections without serving data and releases it after browser cleanup. The page sees an HTTPS origin with that port. Use relative URLs or read `guard.origin` for this run. A port separates origins but does not isolate cookies. Each guard uses fresh browser contexts.
+
+With this option, `onClose` also reports `file-port`. In TypeScript, use `LoopbackCloseReport` or let the compiler infer the callback argument. The original `CloseReport` still covers the default setup.
+
+Use this option only with trusted, self-contained files. It does not isolate all network traffic. For a real server or WebSockets, use the setup below.
+
 ### Paired server for Vite, caching and WebSockets
 
 For a Node HTTP server, call `site.send(res, html)` after setting existing headers. For Vite, use this test-only configuration with the game's installed Vite.
@@ -97,8 +107,8 @@ Cover fallback documents, frames, form results and popups. Preserve existing plu
 Each run starts a fresh headless browser. The context installs the simulation before game scripts. The document waits for the bootstrap check, and an additional Content Security Policy sandbox omits `allow-pointer-lock`. Initialization failures stop the test. There is no native fallback.
 
 - **Diagnostics** — Pass `onStage(name)`, `onEvent(code)` and optionally `onClose(record)` to `withGuard`. A `MockFailure` may include the original exception in `cause`. Redact private paths and arguments before sharing.
-- **Timeouts** — Browser launch has a 30-second deadline. The callback defaults to 60 seconds in the library and 420 seconds in the runner. Each context and the browser have separate 10-second close deadlines. Configure `timeoutMs` and `closeTimeoutMs` in the library.
-- **Cleanup** — The guard closes contexts in parallel, then the browser. A test error takes precedence over cleanup errors. Close your own servers and timers. Use `ctx.close()` to flush video early.
+- **Timeouts** — Browser launch has a 30-second deadline. The callback defaults to 60 seconds in the library and 420 seconds in the runner. Each context, the browser and the optional file port have separate 10-second close deadlines. Configure `timeoutMs` and `closeTimeoutMs` in the library.
+- **Cleanup** — The guard closes contexts in parallel, then the browser, then the optional file port. A test error takes precedence over cleanup errors. Close your own servers after `withGuard` returns or throws. Use `ctx.close()` to flush video early.
 - **Close reports** — `onClose` receives the resource, outcome, elapsed time and deadline in milliseconds. On timeout it observes the same close for up to two more seconds (at most the configured close timeout), including this wait in `elapsedMs`. A late result of `closed`, `failed` or `pending` leaves the timeout in effect. The library never relaunches the browser. The [optional launch retry](runner.md#browser-diagnostics) is specific to the Windows runner.
 
 ## Compatibility and tradeoffs

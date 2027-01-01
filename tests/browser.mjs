@@ -19,7 +19,7 @@ import {
 const html = await readFile(new URL('../examples/view.html', import.meta.url), 'utf8')
 const channel = process.argv[2] || undefined
 const frames = '<!doctype html><iframe width="800" height="600" src="/"></iframe>'
-const options = { channel, files: { '/': html, '/frames': frames } }
+const options = { channel, loopbackFiles: true, files: { '/': html, '/frames': frames } }
 const events = []
 async function look(p) {
   await p.click('#view')
@@ -35,14 +35,43 @@ async function look(p) {
   assert.deepEqual([state.requests, state.acquired, state.released, state.errors], [1, 1, 1, 0])
 }
 
-const files = { ...options.files, '/buffer': { type: 'text/html', body: Buffer.from(html) } }
-await withGuard(chromium, { channel, files, onEvent: (e) => events.push(e) }, async (guard) => {
+await withGuard(chromium, { channel, files: options.files }, async (guard) => {
+  const ctx = await guard.newContext()
+  const page = await ctx.open()
+  assert.equal(guard.origin, 'https://mock.invalid')
+  assert.equal(await page.evaluate(() => location.origin), guard.origin)
+  await look(page)
+  await ctx.verifyFinal(page)
+})
+
+const files = {
+  ...options.files,
+  '/buffer': { type: 'text/html', body: Buffer.from(html) },
+  '/data': { type: 'text/plain', body: 'guarded' }
+}
+await withGuard(chromium, { ...options, files, onEvent: (e) => events.push(e) }, async (guard) => {
   console.log('Chromium family', guard.version)
   const a = await guard.newContext()
   const b = await guard.newContext()
   const p = await a.open()
   const q = await b.open('/buffer')
   assert.notEqual(a.id, b.id)
+  const url = new URL(guard.origin)
+  assert.equal(url.protocol, 'https:')
+  assert.equal(url.hostname, '127.0.0.1')
+  assert.ok(Number(url.port) > 0)
+  for (const page of [p, q]) {
+    assert.deepEqual(
+      await page.evaluate(async () => [
+        location.origin,
+        isSecureContext,
+        await (await fetch('/data')).text()
+      ]),
+      [guard.origin, true, 'guarded']
+    )
+  }
+  await p.evaluate(() => localStorage.setItem('fixture', 'one'))
+  assert.equal(await q.evaluate(() => localStorage.getItem('fixture')), null)
   console.log('Testing string and Buffer HTML, camera and reload')
   await look(p)
   assert.equal((await inspectMock(q)).requests, 0)
@@ -174,7 +203,7 @@ if (process.platform === 'win32' && channel === 'msedge') {
     await writeFile(
       join(cwd, 'case.mjs'),
       [
-        'export const options = ' + JSON.stringify({ files: options.files }),
+        'export const options = ' + JSON.stringify({ files: options.files, loopbackFiles: true }),
         'export default async function ({ ctx, requireLock }) {',
         '  const other = await ctx.open("/frames")',
         '  await other.frameLocator("iframe").locator("#view").waitFor()',

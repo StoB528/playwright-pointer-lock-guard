@@ -21,7 +21,7 @@ const { version, peerDependencies } = createRequire(import.meta.url)('../package
 class SetupError extends Error {
   constructor(code, message) {
     super(message)
-    this.name = code === 'INVALID_RETRY_OPTION' ? 'SetupError' : 'ViteSetupError'
+    this.name = code.includes('VITE') ? 'ViteSetupError' : 'SetupError'
     this.code = code
   }
 }
@@ -186,7 +186,15 @@ async function runScenario(url, root, dir, trace) {
   const { default: run, options = {} } = await import(url)
   if (typeof run !== 'function') throw Error('Expected a default async function')
   trace.stage = 'setup'
-  const { origin, files } = options
+  const { origin, files, loopbackFiles } = options
+  if (
+    loopbackFiles !== undefined &&
+    (typeof loopbackFiles !== 'boolean' || !files || origin !== undefined)
+  )
+    throw new SetupError(
+      'INVALID_LOOPBACK_FILES',
+      'Use loopbackFiles only with files and set it to true or false.'
+    )
   trace.retryLaunch = Object.hasOwn(options, 'retryLaunch') ? options.retryLaunch : false
   if (typeof trace.retryLaunch !== 'boolean')
     throw new SetupError('INVALID_RETRY_OPTION', 'options.retryLaunch must be a boolean.')
@@ -208,7 +216,7 @@ async function runScenario(url, root, dir, trace) {
         throw Error('Dedicated loopback server required')
       source = { origins: [origin] }
     } else if (files) {
-      source = { files }
+      source = { files, loopbackFiles }
     } else {
       const site = createTestSite()
       server = await createGameServer(root, dir, site, ignoreViteConfig)
@@ -295,7 +303,11 @@ function failedRecord(trace, error, url) {
   const closed = audit.at(-1) === 'CLOSED'
   const setup = ['import', 'setup', 'dependencies'].includes(stage)
   const cleanup = {
-    browser: closed ? 'closed' : setup ? 'not-started' : 'unconfirmed',
+    browser: closed
+      ? 'closed'
+      : setup || (audit.includes('FILE_PORT') && !trace.launches.length)
+        ? 'not-started'
+        : 'unconfirmed',
     server
   }
   let category = 'guard'

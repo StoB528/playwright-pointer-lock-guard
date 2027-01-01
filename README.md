@@ -1,14 +1,14 @@
 # playwright-pointer-lock-guard
 
 [![Guard checks](https://github.com/StoB528/playwright-pointer-lock-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/StoB528/playwright-pointer-lock-guard/actions/workflows/ci.yml)
-[![Release v0.1.2](https://img.shields.io/badge/release-v0.1.2-blue)](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.2)
+[![Release v0.1.3](https://img.shields.io/badge/release-v0.1.3-blue)](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.3)
 [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Test a browser game's camera controls without capturing the desktop cursor.**
 
 Even a headless game test can leave the Windows cursor stuck in a small rectangle. This library simulates Pointer Lock inside Playwright while keeping your game's input code unchanged.
 
-**[Download v0.1.2 ZIP](https://github.com/StoB528/playwright-pointer-lock-guard/releases/download/v0.1.2/playwright-pointer-lock-guard-v0.1.2.zip)** · [Release notes and SHA-256](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.2) · [Windows investigation](INVESTIGATION.md)
+**[Download v0.1.3 ZIP](https://github.com/StoB528/playwright-pointer-lock-guard/releases/download/v0.1.3/playwright-pointer-lock-guard-v0.1.3.zip)** · [Release notes and SHA-256](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.3) · [Windows investigation](INVESTIGATION.md)
 
 ## Quick start
 
@@ -43,24 +43,24 @@ npm run demo -- msedge
 To use the library in another project, build the local package with `npm pack --ignore-scripts`. Then run this in your test project, adjusting the path as needed.
 
 ```sh
-npm install --save-dev playwright@1.65.1 ../playwright-pointer-lock-guard/playwright-pointer-lock-guard-0.1.2.tgz
+npm install --save-dev playwright@1.65.1 ../playwright-pointer-lock-guard/playwright-pointer-lock-guard-0.1.3.tgz
 ```
 
-[See a `withGuard` example](docs/playwright.md#example)
+[See a `withGuard` example](docs/playwright.md#example) · [Slow Edge shutdown with in-memory files](docs/playwright.md#loopback-files)
 
 ## Test coverage
 
-See the [v0.1.2 release notes](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.2) for the checks on this build. The [runner guide](docs/runner.md#browser-diagnostics) explains the startup and shutdown diagnostics.
+See the [v0.1.3 release notes](https://github.com/StoB528/playwright-pointer-lock-guard/releases/tag/v0.1.3) for the checks on this build. The [runner guide](docs/runner.md#browser-diagnostics) explains the startup and shutdown diagnostics.
 
-The results below are for **v0.1.1**. Desktop tests used headless Microsoft Edge 159.0.4402.78, Playwright 1.65.1 and Node.js 22.21.0.
+The results below are for **v0.1.2**. Desktop tests used headless Microsoft Edge 159.0.4402.78, Playwright 1.65.1 and Node.js 22.21.0.
 
 | Environment | Checks |
 | --- | --- |
-| One Windows 11 PC | Installation, verification, removal and settings restoration. A new subagent in the Codex desktop app selected the runner. The installed runner passed a simulated maze test. |
+| One Windows 11 PC | Installation, verification, removal and settings restoration. A new subagent in the Codex desktop app recognized the runner instructions. The installed runner passed the simulated camera test. |
 | CI on Windows and Ubuntu | Node.js 22 and 24. Formatting, types, unit tests and the packed library. |
 | Additional Windows CI checks | Installer, CMD launchers, headless Edge and parallel sessions. |
 
-**Untested with v0.1.1**
+**Untested with v0.1.2**
 
 - macOS and browsers other than Edge
 - Browser automation and desktop cursor behavior on Linux

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-export const options = { files: { '/': readFileSync('view.html', 'utf8') }, timeoutMs: 60000 }
+export const options = {
+  files: { '/': readFileSync('view.html', 'utf8') },
+  loopbackFiles: true,
+  timeoutMs: 60000
+}
 
 export default async function ({ page, ctx, requireLock, moveRelative, inspectMock, step }) {
   await ctx.verify(page)

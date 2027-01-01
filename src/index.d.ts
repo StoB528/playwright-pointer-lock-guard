@@ -44,14 +44,24 @@ export function createTestSite(): TestSite
 type Fixture = string | { type: string; body: string | Buffer }
 
 /** One close attempt. Elapsed time includes any bounded observation after a timeout. */
-export type CloseReport = {
-  resource: 'context' | 'browser'
+type CloseResult = {
   elapsedMs: number
   timeoutMs: number
 } & (
   | { outcome: 'closed' | 'failed'; late?: never }
   | { outcome: 'timeout'; late: 'closed' | 'failed' | 'pending' }
 )
+
+export type CloseReport = CloseResult & { resource: 'context' | 'browser' }
+export type LoopbackCloseReport = CloseReport | (CloseResult & { resource: 'file-port' })
+
+type FileSource = { files: Readonly<Record<string, Fixture>>; origins?: never; site?: never }
+type ServerSource = {
+  origins: readonly string[]
+  site?: TestSite
+  files?: never
+  loopbackFiles?: never
+}
 
 export type GuardOptions = {
   mode?: 'mock'
@@ -60,11 +70,11 @@ export type GuardOptions = {
   closeTimeoutMs?: number
   onStage?: (name: string) => void
   onEvent?: (code: string) => void
-  /** Late results are diagnostic only. A missed deadline still fails the run. */
-  onClose?: (record: CloseReport) => void
 } & (
-  | { files: Readonly<Record<string, Fixture>>; origins?: never; site?: never }
-  | { origins: readonly string[]; site?: TestSite; files?: never }
+  | (FileSource & { loopbackFiles: true; onClose?: (record: LoopbackCloseReport) => void })
+  | (((FileSource & { loopbackFiles?: false }) | ServerSource) & {
+      onClose?: (record: CloseReport) => void
+    })
 )
 
 type ContextKey =
