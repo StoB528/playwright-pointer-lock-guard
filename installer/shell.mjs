@@ -2,7 +2,7 @@
 // the scenario API and the browser-independent Pointer Lock simulation.
 import * as fs from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import {
   bytes,
@@ -239,10 +239,42 @@ export async function prepareShell() {
   }
 }
 
+// Windows can supply an 8.3 TEMP path. Expand only verified aliases before
+// creating anything. A junction or symlink must not redirect this directory.
+function shellTempRoot() {
+  const root = resolve(tmpdir())
+  const full = fs.realpathSync.native(root)
+  if (process.platform === 'win32' && root.toLowerCase() !== full.toLowerCase()) {
+    const short = root.split('\\')
+    const long = full.split('\\')
+    const message = 'Unexpected Windows temporary directory alias'
+    assert(
+      /^[A-Za-z]:$/.test(short[0]) &&
+        short[0].toLowerCase() === long[0].toLowerCase() &&
+        short.length === long.length,
+      message
+    )
+    for (let i = 1; i < short.length; i++) {
+      if (short[i].toLowerCase() !== long[i].toLowerCase())
+        assert(/^[^ .]{1,6}~\d+(?:\.[^ .]{1,3})?$/.test(short[i]), message)
+      const a = fs.lstatSync(short.slice(0, i + 1).join('\\'), { bigint: true })
+      const b = fs.lstatSync(long.slice(0, i + 1).join('\\'), { bigint: true })
+      assert(
+        a.isDirectory() && b.isDirectory() && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev,
+        message
+      )
+    }
+    directory(full)
+    return full
+  }
+  directory(root)
+  return root
+}
+
 // Windows Shell can append debug.log in its inherited working directory.
 // The runner is a single-use process. Restore cwd before opening a context.
 export function shellWorkdir() {
-  const dir = fs.mkdtempSync(join(tmpdir(), 'guard-shell-'))
+  const dir = fs.mkdtempSync(join(shellTempRoot(), 'guard-shell-'))
   const first = fs.lstatSync(dir, { bigint: true })
   function check() {
     directory(dir)

@@ -23,7 +23,7 @@ import { scan } from '../runner/scan.mjs'
 import { buildDigest, shellWorkdir } from '../installer/shell.mjs'
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'guard-scan-'))
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'guard-scan-'))
   t.after(() => rmSync(root, { recursive: true }))
   return root
 }
@@ -567,6 +567,7 @@ test('the Shell working directory is private and restored on launch failure', as
     work.start(() => {
       dir = process.cwd()
       assert.notEqual(dir, cwd)
+      assert.equal(dirname(dir), realpathSync.native(tmpdir()))
       writeFileSync(join(dir, 'debug.log'), 'test')
       throw Error('launch stopped')
     }),
