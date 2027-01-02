@@ -89,9 +89,18 @@ async function execute(run, options, source, dir, trace) {
     timeoutMs = 420000
   } = options
   trace.stage = 'dependencies'
-  const { chromium } = await import('playwright')
+  let shell
+  try {
+    const { prepareShell } = await import('../installer/shell.mjs')
+    shell = await prepareShell()
+  } catch {
+    throw new SetupError(
+      'SHELL_UNAVAILABLE',
+      'Check the installed Headless Shell and FFmpeg files, local launch settings and temporary folder access.'
+    )
+  }
   trace.stage = 'guard'
-  const monitor = monitorLaunch(chromium, trace, trace.retryLaunch)
+  const monitor = monitorLaunch(shell, trace)
   let closed = false
   function emit(code) {
     trace.audit.push(code)
@@ -100,7 +109,6 @@ async function execute(run, options, source, dir, trace) {
   }
   const settings = {
     ...source,
-    channel: 'msedge',
     timeoutMs,
     onStage(label) {
       trace.stage = label
@@ -121,9 +129,10 @@ async function execute(run, options, source, dir, trace) {
     }
   }
   async function play(guard) {
-    if (/^\d{1,5}(?:\.\d{1,5}){1,3}$/.test(guard.version)) trace.environment.edge = guard.version
+    if (!monitor.ready()) throw new MockFailure('BROWSER_START')
+    if (/^\d{1,5}(?:\.\d{1,5}){1,3}$/.test(guard.version)) trace.environment.shell = guard.version
     if (diagnostic)
-      report('Edge version ' + guard.version + ' | test deadline ' + timeoutMs + ' ms')
+      report('Headless Shell version ' + guard.version + ' | test deadline ' + timeoutMs + ' ms')
     const ctx = await guard.newContext({
       viewport,
       hasTouch,
@@ -161,23 +170,26 @@ async function execute(run, options, source, dir, trace) {
   } catch (error) {
     failure = error
   }
-  const status = await monitor.finish()
-  if (closed) {
-    // Without a process observation, keep the normal Playwright close result.
-    // Positive evidence of an incomplete or abnormal close overrides it.
-    if (
-      status &&
-      status.state !== 'unobserved' &&
-      (status.state !== 'exited' ||
+  try {
+    const status = await monitor.finish()
+    // Never touch a work directory that may still belong to a running child.
+    if (trace.launches.length && status?.state !== 'exited') throw Error('Shell exit unconfirmed')
+    shell.work.remove()
+    if (closed) {
+      if (
+        status?.state !== 'exited' ||
         status.exitCode !== 0 ||
         status.signaled !== false ||
-        status.profile === 'present')
-    ) {
-      emit('CLOSE_FAILED')
-      failure ??= new MockFailure('CLOSE_FAILED')
-    } else emit('CLOSED')
+        status.profile !== 'removed'
+      )
+        throw Error('Shell cleanup unconfirmed')
+      emit('CLOSED')
+    }
+  } catch {
+    if (!trace.audit.includes('CLOSE_FAILED')) emit('CLOSE_FAILED')
+    failure ??= new MockFailure('CLOSE_FAILED')
   }
-  if (diagnostic) report('Edge lifecycle ' + JSON.stringify(trace.launches))
+  if (diagnostic) report('Headless Shell lifecycle ' + JSON.stringify(trace.launches))
   if (failure) throw failure
   return result
 }
@@ -195,9 +207,8 @@ async function runScenario(url, root, dir, trace) {
       'INVALID_LOOPBACK_FILES',
       'Use loopbackFiles only with files and set it to true or false.'
     )
-  trace.retryLaunch = Object.hasOwn(options, 'retryLaunch') ? options.retryLaunch : false
-  if (typeof trace.retryLaunch !== 'boolean')
-    throw new SetupError('INVALID_RETRY_OPTION', 'options.retryLaunch must be a boolean.')
+  if (Object.hasOwn(options, 'retryLaunch') && options.retryLaunch !== false)
+    throw new SetupError('INVALID_RETRY_OPTION', 'Headless Shell does not support launch retries.')
   const ignoreViteConfig = Object.hasOwn(options, 'ignoreViteConfig')
     ? options.ignoreViteConfig
     : false
@@ -394,7 +405,11 @@ async function scenario(file) {
     audit,
     finalCheck: 'not-run',
     server: 'not-started',
-    environment: { ...environment(), playwright: peerDependencies.playwright },
+    environment: {
+      ...environment(),
+      browser: 'headless-shell',
+      playwright: peerDependencies.playwright
+    },
     launches: [],
     shutdown: []
   }

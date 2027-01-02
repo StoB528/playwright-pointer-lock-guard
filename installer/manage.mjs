@@ -18,6 +18,7 @@ import {
   renameDirectory
 } from './files.mjs'
 import { dependencies, prepare } from './dependencies.mjs'
+import { checkBrowserPath, prepareBrowsers } from './shell.mjs'
 import { checkLocation, exclusively, transaction } from './recovery.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
@@ -42,6 +43,7 @@ const payload = [
     'files.mjs',
     'recovery.mjs',
     'dependencies.mjs',
+    'shell.mjs',
     'policy.txt',
     'smoke.mjs',
     'scenario.mjs'
@@ -90,20 +92,9 @@ function subtract(current, original, addition) {
   const rest = left + (separate ? (addition.includes('\r\n') ? '\r\n' : '\n') : '') + right
   return !rest && original === null ? null : Buffer.from(rest)
 }
-function checkEdge() {
-  step('Locate Microsoft Edge')
-  const found = ['LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)'].find(
-    (k) =>
-      process.env[k] &&
-      stat(join(process.env[k], 'Microsoft/Edge/Application/msedge.exe'))?.isFile()
-  )
-  assert(found, 'Microsoft Edge is required. See https://www.microsoft.com/edge/download')
-  report('Edge location: ' + found)
-}
 function smoke(root) {
-  checkEdge()
   const output = command(
-    'Protected Edge check',
+    'Protected Chromium Headless Shell check',
     process.execPath,
     [join(root, 'installer/smoke.mjs')],
     {},
@@ -158,7 +149,7 @@ function snapshot(root, file, current) {
 }
 
 // The test suite supplies a fixture check to exercise file transactions without a browser.
-export function manage(action, { home, base, offline }, test = smoke) {
+export function manage(action, { home, base, offline }, test = smoke, provision = prepareBrowsers) {
   step('Validate directories and personal instructions')
   assert(['install', 'uninstall', 'verify'].includes(action))
   directory(base)
@@ -232,11 +223,13 @@ export function manage(action, { home, base, offline }, test = smoke) {
   assert(next.length <= 32768, 'Review the instruction size before installing')
   const id = randomUUID()
   const stage = dest + '.stage-' + id
+  if (provision === prepareBrowsers) checkBrowserPath(stage)
   fs.mkdirSync(stage)
   let known, meta, expected
   try {
     for (const name of payload) write(join(stage, name), bytes(join(source, name)))
     prepare(stage, offline, copyOffline)
+    provision(stage, offline)
     step('Record installation inventory')
     known = inventory(stage)
     test(stage)
@@ -296,8 +289,10 @@ export function manage(action, { home, base, offline }, test = smoke) {
 async function main(action, yes, args) {
   step('Check Windows, arguments and profile')
   assert(
-    process.platform === 'win32' && Number(release().split('.')[2]) >= 22000,
-    'This installer requires Windows 11.'
+    process.platform === 'win32' &&
+      Number(release().split('.')[2]) >= 22000 &&
+      (action === 'uninstall' || process.arch === 'x64'),
+    'This installer requires Windows 11 and x64 Node.js.'
   )
   assert(
     Number(process.versions.node.split('.')[0]) >= 22,
@@ -333,10 +328,15 @@ async function main(action, yes, args) {
   console.log('Installation:', join(base, 'PlaywrightPointerLockGuard'))
   console.log('Instructions:', join(home, 'AGENTS.md'))
   if (action === 'install') {
-    checkEdge()
     console.log(
-      'Back up existing instructions and append one marked section after a simulated Edge test.'
+      'Install private copies of Chromium Headless Shell and FFmpeg (about 291 MiB plus temporary space).'
     )
+    console.log(
+      offline
+        ? 'Require matching builds in the standard Playwright cache. No downloads.'
+        : 'Copy matching builds from the standard cache or download them using Playwright.'
+    )
+    console.log('Back up existing instructions and append one marked section after a guarded test.')
     console.log(
       offline
         ? 'Check and copy dependencies from ' + offline

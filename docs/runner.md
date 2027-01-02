@@ -8,7 +8,7 @@
 
 | Location | Purpose |
 | --- | --- |
-| `%LOCALAPPDATA%\PlaywrightPointerLockGuard` | Runner, pinned Playwright packages, maintenance commands and backup of existing instructions |
+| `%LOCALAPPDATA%\PlaywrightPointerLockGuard` | Runner, pinned Playwright packages, dedicated browser files, maintenance commands and backup of existing instructions |
 | `AGENTS.md` in `CODEX_HOME` (default `~/.codex`) | A marked section that asks Codex to scan the project and use the runner |
 | `%LOCALAPPDATA%\PlaywrightPointerLockGuard-logs` | Local diagnostics, retained after removal |
 
@@ -77,7 +77,7 @@ Review scenarios before running them. They execute as local Node.js programs.
 node.exe $runner scenario.mjs
 ```
 
-The example, `Install.cmd` and `Verify.cmd` use [loopback files](playwright.md#loopback-files) to reduce Edge shutdown delays. This requires permission to reserve a temporary TCP port on `127.0.0.1`. Omit `loopbackFiles` in scenarios that rely on `mock.invalid`.
+The example, `Install.cmd` and `Verify.cmd` use [loopback files](playwright.md#loopback-files). This requires permission to reserve a temporary TCP port on `127.0.0.1`. Omit `loopbackFiles` in scenarios that rely on `mock.invalid`.
 
 ### Other setups
 
@@ -86,7 +86,7 @@ The example, `Install.cmd` and `Verify.cmd` use [loopback files](playwright.md#l
 | Vite project | Omit `files` and `origin`. The runner starts the project's Vite on loopback. Check for a project config first. |
 | Existing local test server | Set `options.origin` to `'http://127.0.0.1:5173'` or your own loopback address. Routing disables HTTP caching. |
 | Parallel tests | Give each run its own server and output directory. Pass the same instructions and runner path to delegated agents. |
-| Recording or touch | Set `video: true` or `hasTouch: true`. Video requires Playwright's recording dependencies. |
+| Recording or touch | Set `video: true` or `hasTouch: true`. Setup includes FFmpeg for recording. |
 
 Other options include `path`, `viewport` and `timeoutMs`. Save artifacts under the scenario's `dir`. See [compatibility limits](playwright.md#compatibility-and-tradeoffs).
 
@@ -145,40 +145,50 @@ Read-only investigation is allowed even when `retryAfterFix` is false. Check the
 | Field | What to check |
 | --- | --- |
 | `environment.profile` | `sandbox-hint`, `redirected`, `standard-paths` or `unknown`. This summarizes environment flags and Windows profile and temporary paths. It cannot establish which policies apply. |
-| `launches` | One entry per Edge launch with timing, outcome and, on failure, a reason and available pipe or Crashpad indicators. A broken pipe alone cannot establish why Edge exited. |
-| `launches[].process` | The marked headless Edge child observed by Node. Check its state, exit code, signal indicator and temporary profile status. `unobserved` means no matching child was identified. |
+| `environment.browser`, `environment.shell` | Check for `headless-shell` and the expected version, `159.0.8154.6`. |
+| `launches` | One entry per browser launch with timing, outcome and, on failure, a reason and available pipe or Crashpad indicators. A broken pipe alone cannot establish why the browser exited. |
+| `launches[].process` | The marked browser child observed by Node. Check its state, exit code, signal indicator and temporary profile status. `unobserved` means no matching child was identified. |
 | `shutdown` | Separate context, browser, reserved file port (`file-port`) and built-in server outcomes with elapsed time and deadlines. A timeout may have a late outcome. Even a late close still fails the run. |
 
 If `FILE_PORT` appears, check whether local TCP binding is available. The runner never switches to a shared port. `INVALID_LOOPBACK_FILES` means the option needs a boolean and a `files` map.
 
-The runner observes the specific child it launched. It can also ask Windows PowerShell for a read-only snapshot of that process ID and its direct children after a close failure or when evaluating a retry. `processCheck` can be `present`, `clear` or `unknown`. This check cannot rule out every detached descendant. It never stops a process.
+Success requires an observed clean browser exit and removal of the temporary profile. After a close failure, a read-only process check can show `present`, `clear` or `unknown`. It cannot rule out every detached descendant or stop processes.
 
-An observed child that remains active, exits abnormally or leaves its temporary profile behind prevents success. If the child is unobserved, the runner relies on Playwright's close result and cannot authorize a launch retry.
-
-**Launch retry is off by default.** Before a test, you can explicitly opt in with `retryLaunch: true` in the scenario's `options`. Codex should only enable this with your prior approval. The option must be a boolean.
-
-One extra attempt is possible only for an early target closure on Windows with standard paths, no detected sandbox hint, a single identified child that closed with exit code zero and no signal, a removed temporary profile and a clear Windows process check. If evidence is incomplete, the runner stops. Check the first attempt's `retry` field for the decision.
-
-Each launch has its own 30-second deadline. The second launch uses a fresh marker and temporary profile. It occurs before a browser context, recording or game page exists. The scenario module is imported once. There is no retry after a browser has been returned, during game actions or after cleanup errors. Do not change isolation settings or turn on this option to bypass a failed run.
+**The runner makes one launch attempt.** It rejects `retryLaunch: true`. If upgrading a scenario, remove that option before the first test. A launch failure requires investigation. Never switch browsers or disable isolation to bypass a failure.
 
 ## Installation options
 
-By default, npm fetches pinned packages with lifecycle scripts disabled. For an offline install, supply trusted copies of both Playwright and Playwright Core 1.65.1. The installer checks both package hashes.
+For normal setup, run `Install.cmd` without arguments. It fetches pinned npm packages with lifecycle scripts disabled and prepares [Chromium Headless Shell](#chromium-headless-shell) automatically.
+
+**Offline setup** requires trusted copies of Playwright and Playwright Core 1.65.1 in the specified `node_modules` folder and matching Shell and FFmpeg builds in the standard user cache. Setup verifies both packages and browser builds. It stops if files are missing or differ.
 
 ```powershell
 .\Install.cmd --yes --offline-from "$env:USERPROFILE\trusted-packages\node_modules"
 ```
 
 - **Automation** — Put `--yes` first to confirm changes and skip both prompts. CI and redirected input or output skip the exit prompt. Noninteractive changes require `--yes`. In batch scripts use `call` and check the exit code immediately. Validation failures and cancellation return 1.
-- **Test profile** — Create an empty folder with a `codex` subfolder. Pass `--yes --profile-root "FULL_PATH"` to all three commands, before any offline option. This redirects only installation and instruction paths. Keep the normal Windows profile and temporary folders. The Edge check still runs.
+- **Test profile** — Create an empty folder with a `codex` subfolder. Pass `--yes --profile-root "FULL_PATH"` to all three commands, before any offline option. This redirects only installation and instruction paths. Keep the normal Windows profile and temporary folders. The browser check still runs.
 - **Parallel check** — After installation, run `node.exe "$env:LOCALAPPDATA\PlaywrightPointerLockGuard\installer\smoke.mjs" --parallel` in a normal PowerShell session.
+
+### Chromium Headless Shell
+
+On Windows 11 x64, setup prepares Playwright 1.65.1's Chromium Headless Shell build 1255 and FFmpeg build 1013 under `%LOCALAPPDATA%\PlaywrightPointerLockGuard\browsers`. Allow about **291 MiB plus temporary space**.
+
+1. If both builds match the pinned contents in `%USERPROFILE%\AppData\Local\ms-playwright`, setup copies them without changing that cache.
+2. Otherwise, normal setup uses Playwright's installer to download the files into dedicated storage. Setup verifies the contents before use.
+
+The runner and `Verify.cmd` use only the installed copies, even if you later clear the shared cache. A changed build stops the run. The runner isolates Shell's working directory during launch to keep its startup log out of the game project.
+
+Leave the empty `browsers\shell\debug.log` directory in place. It prevents Chromium from adding a log file beside the executable and changing the verified installation.
+
+As in previous versions, this tool relies on trusted tests. Playwright defaults to `chromiumSandbox: false`. The guard adds a document policy to block native Pointer Lock. This policy and Windows process isolation are separate protections.
 
 ## Maintenance
 
 Use the same Windows account and Codex home throughout. The installed folder includes both maintenance commands, so you can discard the extracted source after successful setup.
 
-- **Verify** — Run `Verify.cmd` after changing Node.js, Edge or Codex. It checks the files, instructions and backup, then runs a local simulation. Installing the same version again verifies the existing installation.
-- **Uninstall** — Stop automated tests, run `Uninstall.cmd` and confirm the paths. Edits outside the intact instruction block are preserved. If removal stops, keep the files and review the log.
+- **Verify** — Run `Verify.cmd` after changing Node.js, the browser or Codex. It checks the files, instructions and backup, then runs a local simulation. Installing the same version again verifies the existing installation.
+- **Uninstall** — Stop automated tests, run `Uninstall.cmd` and confirm the paths. Removal includes the dedicated Shell and FFmpeg copies. The shared cache and edits outside the intact instruction block are preserved. If removal stops, keep the files and review the log.
 - **Update** — Uninstall the current version, extract the new ZIP into an empty folder and run its installer. Wait for success before resuming tests.
 
 ## Logs
@@ -198,8 +208,9 @@ Keep logs, backups and recordings private. Filters can miss sensitive details. n
 | Last step or code | What to check |
 | --- | --- |
 | Check runtime or startup | Confirm Node.js 22+ and npm are on PATH. Re-extract the full ZIP if any files are missing. |
-| Fetch or verify dependencies | Check npm access, disk space and the pinned versions. |
-| `BROWSER_START` | Compare the launch reason, environment hints and process evidence with a successful run. Check Edge availability and temporary folder access. |
+| Fetch or verify dependencies | Check npm and Playwright download access, disk space and the pinned versions. Offline setup also needs both cached builds. |
+| `SHELL_UNAVAILABLE` | Check Windows 11 x64, the [dedicated browser files](#chromium-headless-shell), local launch settings and temporary folder access. |
+| `BROWSER_START` | Compare the launch reason, environment hints and process evidence with a successful run. Check temporary folder access and the installed Shell. |
 | `CONTEXT_START`, `INIT_REGISTRATION`, `NO_INIT` | Stop before interacting with the game. Check context and simulation setup. |
 | `LOCK_TIMEOUT`, `TIMEOUT`, assertion failure | Check the target, camera response and release timing. |
 | `FINAL_STATE`, `PAGE_ERROR` | Check all frames for errors, pending requests and remaining locks. |

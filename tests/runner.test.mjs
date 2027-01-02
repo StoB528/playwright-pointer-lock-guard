@@ -20,6 +20,7 @@ import { channel } from 'node:diagnostics_channel'
 import { EventEmitter } from 'node:events'
 import { environment, launchError, monitorLaunch } from '../runner/lifecycle.mjs'
 import { scan } from '../runner/scan.mjs'
+import { buildDigest, shellWorkdir } from '../installer/shell.mjs'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'guard-scan-'))
@@ -144,35 +145,57 @@ test('the runner rejects a flagged helper before evaluating the scenario', (t) =
   assert(!existsSync(join(cwd, 'ran')))
 })
 
-function simulateChild(args, exitCode, signalCode = null) {
+function simulateChild(args, spawnfile, profile, omit) {
   const child = Object.assign(new EventEmitter(), {
     pid: process.pid,
-    spawnfile: 'msedge.exe',
-    exitCode,
-    signalCode,
+    spawnfile,
+    exitCode: null,
+    signalCode: null,
     spawnargs: [
       ...args,
       '--headless',
       '--remote-debugging-pipe',
-      '--user-data-dir=' + join(tmpdir(), 'playwright_chromiumdev_profile-test12')
-    ]
+      '--user-data-dir=' + profile
+    ].filter((arg) => arg !== omit),
+    finish(code = 0, signal = null) {
+      this.exitCode = code
+      this.signalCode = signal
+      this.emit('close')
+    }
   })
   channel('child_process').publish({ process: child })
   child.emit('spawn')
-  child.emit('close')
+  return child
 }
 
 // The child runs the production CLI against an in-memory stand-in. No browser or server.
-function fakeBrowser(policy, { args }) {
+function fakeBrowser(policy, { args, executablePath, headless, channel }) {
   const fault = process.env.FIXTURE_FAULT
-  if (fault === 'nonzero') simulateChild(args, 1)
-  if (fault === 'signal') simulateChild(args, null, 'SIGTERM')
-  if (fault === 'launch') throw Error('private-value')
-  if (fault === 'pipe')
+  if (channel !== undefined || !headless || executablePath !== shellPath) throw Error('bad launch')
+  if (fault === 'pre-spawn') throw Error('private-value')
+  const profile = mkdtempSync(join(tmpdir(), 'playwright_chromiumdev_profile-'))
+  const proc = fault === 'unobserved' ? null : simulateChild(args, executablePath, profile)
+  if (fault === 'ambiguous') simulateChild(args, executablePath, profile)
+  if (fault === 'exited') proc.finish()
+  if (fault === 'missing-profile') rmdirSync(profile)
+  function finish() {
+    if (fault !== 'profile' && fault !== 'missing-profile') rmdirSync(profile)
+    if (fault === 'running') return
+    if (fault === 'closing') {
+      proc.exitCode = 0
+      return
+    }
+    if (fault === 'signal') proc.finish(null, 'SIGTERM')
+    else if (fault !== 'exited') proc?.finish(fault === 'nonzero' ? 1 : 0)
+  }
+  if (fault === 'launch' || fault === 'pipe') {
+    finish()
+    if (fault === 'launch') throw Error('private-value')
     throw Error(
       'browserType.launch: Target page, context or browser has been closed\n' +
         'crashpad TransactNamedPipe (0x6D) private-value'
     )
+  }
   const state = { mode: 'mock', guarded: true, ok: true, errors: 0, pending: 0, locked: false }
   const main = { evaluate: () => state }
   const child = {
@@ -205,9 +228,14 @@ function fakeBrowser(policy, { args }) {
     }
   }
   return {
-    version: () => 'fixture',
-    newContext: () => context,
+    version: () => '159.0.8154.6',
+    newContext() {
+      console.log('fixture-context')
+      return context
+    },
     close() {
+      console.log('fixture-close')
+      finish()
       if (fault === 'close') throw Error('private-value')
     },
     isConnected: () => false
@@ -265,13 +293,34 @@ function runFixture(
     mkdirSync(dirname(dest), { recursive: true })
     copyFileSync(new URL('../' + file, import.meta.url), dest)
   }
+  writeFileSync(
+    join(cwd, 'installer/shell.mjs'),
+    `export async function prepareShell() {
+      const fault = process.env.FIXTURE_FAULT
+      if (fault === 'missing-shell') throw Error('private-value')
+      const { chromium, shellPath } = await import('playwright')
+      const work = {
+        restored: fault !== 'cwd',
+        start: fn => fn(),
+        remove() {
+          console.log('fixture-remove')
+          if (fault === 'remove') throw Error('private-value')
+        }
+      }
+      return { chromium, path: shellPath, work }
+    }`
+  )
   stubPackage(
     cwd,
     'playwright',
     `import { channel } from 'node:diagnostics_channel'
     import { EventEmitter } from 'node:events'
     import { tmpdir } from 'node:os'
+    import { mkdtempSync, rmdirSync } from 'node:fs'
     import { join } from 'node:path'
+    // In this child only, keep cleanup diagnostics from querying a synthetic PID.
+    process.env.SystemRoot = ''
+    export const shellPath = join(tmpdir(), 'chrome-headless-shell.exe')
     ${simulateChild}
     console.log('fixture-playwright')
     export const chromium = { launch: (options) => (${fakeBrowser})(policy, options) }`
@@ -295,7 +344,14 @@ function runFixture(
   writeFileSync(join(cwd, 'scenario.mjs'), source)
   const result = spawnSync(process.execPath, [script, 'scenario.mjs'], {
     cwd,
-    env: { ...process.env, GUARD_SMOKE: '0', FIXTURE_FAULT: fault },
+    env: {
+      ...process.env,
+      GUARD_SMOKE: '0',
+      FIXTURE_FAULT: fault,
+      TMPDIR: cwd,
+      TMP: cwd,
+      TEMP: cwd
+    },
     encoding: 'utf8',
     timeout: 10000
   })
@@ -311,10 +367,19 @@ function runFixture(
   const text = readFileSync(join(dir, name), 'utf8')
   assert.doesNotMatch(text, /private-value|guard-scan-|PrivateErrorName|PRIVATE_CODE/)
   const report = JSON.parse(text)
+  assert.equal(report.environment.browser, 'headless-shell')
+  assert.ok(report.launches.length <= 1)
+  if (['unobserved', 'ambiguous', 'exited', 'missing-profile', 'cwd'].includes(fault)) {
+    assert.doesNotMatch(result.stdout, /fixture-context/)
+    assert.match(result.stdout, /fixture-close/)
+  }
+  if (['unobserved', 'ambiguous', 'running', 'closing', 'pre-spawn'].includes(fault))
+    assert.doesNotMatch(result.stdout, /fixture-remove/)
+  else if (report.launches.length) assert.match(result.stdout, /fixture-remove/)
   if (setupError) {
     assert.doesNotMatch(result.stdout, /fixture-vite|fixture-playwright/)
     assert.equal(report.category, 'setup')
-    assert.equal(report.stage, 'setup')
+    assert.equal(report.stage, setupError === 'SHELL_UNAVAILABLE' ? 'dependencies' : 'setup')
     assert.equal(report.error.code, setupError)
     assert.equal(report.cleanup.browser, 'not-started')
     assert.equal(report.retryAfterFix, false)
@@ -340,7 +405,13 @@ test('a successful scenario writes only the verified result', (t) => {
   assert.equal(result.frames.length, 2)
   assert.equal(result.launches.length, 1)
   assert.equal(result.launches[0].outcome, 'launched')
-  assert.equal(result.launches[0].process.state, 'unobserved')
+  assert.equal(result.environment.shell, '159.0.8154.6')
+  assert.deepEqual(result.launches[0].process, {
+    state: 'exited',
+    exitCode: 0,
+    signaled: false,
+    profile: 'removed'
+  })
   assert.deepEqual(
     result.shutdown.map((c) => [c.resource, c.outcome]),
     [
@@ -439,17 +510,20 @@ test('import and launch failures cannot authorize a rerun', (t) => {
   assert.equal(load.stage, 'import')
   assert.equal(load.cleanup.browser, 'not-started')
   assert.equal(load.retryAfterFix, false)
+  runFixture(t, '', { fault: 'missing-shell', setupError: 'SHELL_UNAVAILABLE' })
   const start = runFixture(t, '', { fault: 'launch' })
   assert.deepEqual(start.audit, ['BROWSER_START'])
   assert.equal(start.retryAfterFix, false)
   assert.equal(start.launches[0].retry, 'disabled')
 })
 
-test('reject invalid launch options and block retries without owned process evidence', (t) => {
-  runFixture(t, '', { options: { retryLaunch: 'yes' }, setupError: 'INVALID_RETRY_OPTION' })
+test('reject retries and preserve sanitized early exit diagnostics', (t) => {
+  for (const retryLaunch of ['yes', true, null]) {
+    runFixture(t, '', { options: { retryLaunch }, setupError: 'INVALID_RETRY_OPTION' })
+  }
   const result = runFixture(t, '', {
     fault: 'pipe',
-    options: { files: {}, retryLaunch: true, video: true }
+    options: { files: {}, retryLaunch: false, video: true }
   })
   assert.deepEqual(result.audit, ['BROWSER_START'])
   assert.equal(result.launches.length, 1)
@@ -459,11 +533,122 @@ test('reject invalid launch options and block retries without owned process evid
   assert.equal(attempt.crashpad, true)
   assert.equal(attempt.timeoutMs, 30000)
   assert.ok(attempt.elapsedMs >= 0)
-  assert.ok(['unconfirmed', 'environment'].includes(attempt.retry))
+  assert.equal(attempt.retry, 'disabled')
+  assert.equal(attempt.process.state, 'exited')
   assert.deepEqual(result.shutdown, [])
   assert.equal(result.finalCheck, 'not-run')
   assert.equal(result.cleanup.browser, 'unconfirmed')
   assert.equal(result.retryAfterFix, false)
+})
+
+test('Shell launchers are flagged before importing a scenario', (t) => {
+  const dir = fixture(t)
+  writeFileSync(join(dir, 'run.cmd'), 'CHROME-HEADLESS-SHELL.EXE')
+  assert.equal(scan(dir), 1)
+})
+
+test('the Shell build digest covers nested code and excludes the browser log', (t) => {
+  const dir = fixture(t)
+  mkdirSync(join(dir, 'resources'))
+  const file = join(dir, 'resources', 'binary')
+  writeFileSync(file, Buffer.alloc(1100000))
+  const digest = buildDigest(dir)
+  writeFileSync(join(dir, 'debug.log'), 'test')
+  assert.equal(buildDigest(dir), digest)
+  writeFileSync(file, 'changed')
+  assert.notEqual(buildDigest(dir), digest)
+})
+
+test('the Shell working directory is private and restored on launch failure', async (t) => {
+  const cwd = process.cwd()
+  const work = shellWorkdir()
+  let dir
+  await assert.rejects(
+    work.start(() => {
+      dir = process.cwd()
+      assert.notEqual(dir, cwd)
+      writeFileSync(join(dir, 'debug.log'), 'test')
+      throw Error('launch stopped')
+    }),
+    /launch stopped/
+  )
+  assert.equal(process.cwd(), cwd)
+  work.remove()
+  assert(!existsSync(dir))
+})
+
+const launchOptions = { args: [], headless: true, timeout: 30000 }
+const shellPath = join(tmpdir(), 'chrome-headless-shell.exe')
+
+function launchFixture(launch) {
+  const trace = { launches: [], audit: [] }
+  const work = { restored: true, start: (fn) => fn() }
+  const monitor = monitorLaunch({ chromium: { launch }, path: shellPath, work }, trace)
+  return { monitor, trace }
+}
+
+test('the Shell monitor checks the absolute path, marker, profile and pipe', async () => {
+  const profile = join(tmpdir(), 'playwright_chromiumdev_profile-test12')
+  for (const mode of [
+    'normal',
+    'other',
+    'relative',
+    'duplicate',
+    'port',
+    'profile',
+    'outside',
+    '--remote-debugging-pipe',
+    '--headless'
+  ]) {
+    const { monitor } = launchFixture(({ args, channel, executablePath }) => {
+      assert.equal(channel, undefined)
+      assert.equal(executablePath, shellPath)
+      let file = shellPath
+      if (mode === 'other') file = join(tmpdir(), 'other', 'chrome-headless-shell.exe')
+      if (mode === 'relative') file = 'chrome-headless-shell.exe'
+      if (mode === 'duplicate') args.push(args.at(-1))
+      if (mode === 'port') args.push('--remote-debugging-port=0')
+      if (mode === 'profile') args.push('--user-data-dir=' + profile)
+      const outside = join(tmpdir(), 'other', 'playwright_chromiumdev_profile-x12345')
+      simulateChild(args, file, mode === 'outside' ? outside : profile, mode).finish()
+      return {}
+    })
+    await monitor.engine.launch(launchOptions)
+    assert(!monitor.ready(), 'An exited process must never open a context')
+    const status = await monitor.finish()
+    assert.equal(status.state, mode === 'normal' ? 'exited' : 'ambiguous')
+  }
+})
+
+test('a returned handle is closed before opening a context if startup is uncertain', (t) => {
+  for (const fault of ['unobserved', 'ambiguous', 'exited', 'missing-profile', 'cwd']) {
+    const result = runFixture(t, '', { fault })
+    assert.equal(result.audit[0], 'BROWSER_START')
+    assert.equal(result.finalCheck, 'not-run')
+    assert.equal(result.retryAfterFix, false)
+    assert.equal(result.shutdown.length, 1)
+    assert.equal(result.shutdown[0].resource, 'browser')
+    assert.equal(result.shutdown[0].outcome, 'closed')
+    if (fault === 'unobserved' || fault === 'ambiguous') {
+      assert.equal(result.launches[0].process.state, fault)
+      assert.deepEqual(result.audit, ['BROWSER_START', 'CLOSE_FAILED'])
+      assert.equal(result.cleanup.browser, 'unconfirmed')
+    }
+  }
+})
+
+test('unconfirmed cleanup retains the evidence and never authorizes a rerun', (t) => {
+  for (const fault of ['profile', 'running', 'closing', 'remove', 'pre-spawn']) {
+    const result = runFixture(t, '', { fault })
+    assert.equal(result.category, 'cleanup')
+    assert.equal(result.audit.at(-1), 'CLOSE_FAILED')
+    assert.ok(!result.audit.includes('CLOSED'))
+    assert.equal(result.cleanup.browser, 'unconfirmed')
+    assert.equal(result.retryAfterFix, false)
+    if (fault === 'profile') assert.equal(result.launches[0].process.profile, 'present')
+    if (fault === 'running' || fault === 'closing')
+      assert.equal(result.launches[0].process.state, fault)
+  }
 })
 
 test('an abnormal child exit overrides an apparently successful close', (t) => {
@@ -547,123 +732,60 @@ test('startup hints omit environment values and raw browser output', () => {
   assert.equal(launchError(Error('TransactNamedPipe')).reason, 'pipe-error')
 })
 
-const exited = {
-  state: 'exited',
-  exitCode: 0,
-  signaled: false,
-  profile: 'removed',
-  processCheck: 'clear'
-}
-const launchOptions = { args: ['--headless'], timeout: 30000 }
-
-function launchFixture({
-  enabled = true,
-  profile = 'standard-paths',
-  status = {},
-  error = Error(earlyExit),
-  recover = false
-} = {}) {
-  const trace = { launches: [], environment: { profile }, audit: [] }
-  const markers = []
-  const checks = []
-  let stops = 0
-  const monitor = monitorLaunch(
-    {
-      launch({ args }) {
-        markers.push(args.at(-1))
-        if (recover && markers.length === 2) return { ready: true }
-        throw error
-      }
-    },
-    trace,
-    enabled,
-    () => ({
-      stop() {
-        stops++
-      },
-      inspect(check) {
-        checks.push(check)
-        return { ...exited, ...status }
-      }
+test('launch failures keep their classification without permitting a second launch', async () => {
+  for (const [error, reason] of [
+    [Error(earlyExit), 'early-close'],
+    [Error(earlyExit + '\n' + 'x'.repeat(32768) + '<kill>'), 'unknown'],
+    [Error(earlyExit, { cause: Error('private-value') }), 'unknown'],
+    [Object.assign(Error(earlyExit), { code: 'EIO' }), 'unknown'],
+    [Object.assign(Error(earlyExit), { signal: 'SIGTERM' }), 'unknown'],
+    [Error('private-value'), 'unknown'],
+    [Error('EACCES'), 'access-denied'],
+    [Error('ENOENT'), 'missing-executable'],
+    [Error('timeout'), 'timeout'],
+    [Error(earlyExit + '\ncleanup failed'), 'abnormal-exit']
+  ]) {
+    let count = 0
+    const { monitor, trace } = launchFixture(() => {
+      count++
+      throw error
     })
-  )
-  return { trace, markers, checks, error, monitor, stops: () => stops }
-}
-
-test('retry a confirmed early exit once, with a fresh marker even if the retry fails', async () => {
-  for (const recover of [true, false]) {
-    const f = launchFixture({ recover })
-    const launch = f.monitor.engine.launch(launchOptions)
-    if (recover) {
-      assert.equal((await launch).ready, true)
-      f.trace.audit.push('CLOSE_TIMEOUT')
-      await f.monitor.finish()
-    } else {
-      await assert.rejects(launch, f.error)
-      assert.equal(f.trace.launches[1].retry, 'limit')
-    }
-    assert.equal(f.trace.launches[0].retry, 'retry-once')
-    assert.deepEqual(f.checks, [true, recover])
-    assert.equal(f.markers.length, 2)
-    assert.notEqual(f.markers[0], f.markers[1])
-    assert.equal(f.stops(), 2)
-    assert.doesNotMatch(JSON.stringify(f.trace), /pointer-lock-guard-run/)
+    await assert.rejects(monitor.engine.launch(launchOptions), error)
+    await assert.rejects(monitor.engine.launch(launchOptions), /Unexpected Headless Shell/)
+    assert.equal(count, 1)
+    assert.equal(trace.launches.length, 1)
+    assert.equal(trace.launches[0].reason, reason)
+    assert.equal(trace.launches[0].retry, 'disabled')
+    assert.equal((await monitor.finish()).state, 'unobserved')
+    assert.doesNotMatch(JSON.stringify(trace), /private-value|pointer-lock-guard-run/)
   }
 })
 
-test('neither browser log text nor partial process evidence can authorize a launch retry', async () => {
-  const unsafe = [
-    { enabled: false },
-    { error: Error(earlyExit + '\n' + 'x'.repeat(32768) + '<kill>') },
-    { error: Error(earlyExit, { cause: Error('private-value') }) },
-    { error: Object.assign(Error(earlyExit), { code: 'EIO' }) },
-    { error: Object.assign(Error(earlyExit), { signal: 'SIGTERM' }) },
-    ...['sandbox-hint', 'redirected', 'unknown'].map((profile) => ({ profile })),
-    ...['private-value', 'EACCES', 'ENOENT', 'timeout', 'cleanup failed'].map((message) => ({
-      error: Error(message === 'private-value' ? message : earlyExit + '\n' + message)
-    })),
-    ...[
-      { state: 'unobserved' },
-      { state: 'ambiguous' },
-      { state: 'running' },
-      { state: 'closing' },
-      { exitCode: 1 },
-      { signaled: true },
-      { profile: 'unknown' },
-      { profile: 'present' },
-      { processCheck: 'present' },
-      { processCheck: 'unknown' },
-      { processCheck: undefined }
-    ].map((status) => ({ status }))
-  ]
-  for (const options of unsafe) {
-    const f = launchFixture(options)
-    await assert.rejects(f.monitor.engine.launch(launchOptions), f.error)
-    assert.equal(f.markers.length, 1)
-    assert.equal(f.stops(), 1)
-    assert.doesNotMatch(JSON.stringify(f.trace), /private-value/)
-  }
-})
-
-test('overlapping launches observe only their own marked Edge child without starting a process', async () => {
-  async function simulate(exitCode) {
-    const trace = { audit: [], environment: {}, launches: [] }
-    const monitor = monitorLaunch(
-      {
-        async launch({ args }) {
-          await Promise.resolve()
-          simulateChild(args, exitCode)
-          return {}
-        }
-      },
-      trace,
-      false
+test('unexpected channels and headed launches stop before starting a child', async () => {
+  const { monitor, trace } = launchFixture(assert.fail)
+  for (const extra of [{ channel: 'chromium' }, { headless: false }]) {
+    await assert.rejects(
+      monitor.engine.launch({ ...launchOptions, ...extra }),
+      /Unexpected Headless Shell/
     )
+  }
+  assert.deepEqual(trace.launches, [])
+  assert.equal(await monitor.finish(), undefined)
+})
+
+test('overlapping launches observe only their own marked Shell child', async () => {
+  async function simulate(exitCode) {
+    const { monitor, trace } = launchFixture(async ({ args }) => {
+      await Promise.resolve()
+      const profile = join(tmpdir(), 'playwright_chromiumdev_profile-test12')
+      simulateChild(args, shellPath, profile).finish(exitCode)
+      return {}
+    })
     await monitor.engine.launch(launchOptions)
     const observed = await monitor.finish()
     assert.equal(observed.state, 'exited')
     assert.equal(observed.exitCode, exitCode)
-    assert.doesNotMatch(JSON.stringify(trace), /dev_profile|--headless|msedge\.exe/)
+    assert.doesNotMatch(JSON.stringify(trace), /dev_profile|--headless|chrome-headless-shell/)
   }
   await Promise.all([simulate(0), simulate(1)])
 })

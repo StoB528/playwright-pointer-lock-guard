@@ -7,7 +7,7 @@ set "guardIssue=Node.js missing. Install Node.js 22 or later with npm and check 
 if not defined guardNode goto :missing
 set "guardIssue=Missing command entry point. Extract the complete package."
 if not exist "%guardEntry%" goto :missing
-for %%F in (diagnostics.mjs dependencies.mjs files.mjs recovery.mjs) do (
+for %%F in (diagnostics.mjs dependencies.mjs files.mjs recovery.mjs shell.mjs) do (
   set "guardIssue=Missing installer/%%F. Extract the complete package."
   if not exist "%~dp0%%F" goto :missing
 )

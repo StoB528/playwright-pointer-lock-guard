@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- The Codex runner on Windows 11 x64 now uses its own Chromium Headless Shell. Edge is no longer required.
+- `Install.cmd` verifies and copies Shell and FFmpeg from the standard Playwright cache or downloads them into the installation. Offline setup requires a matching cache. Removal leaves shared files intact.
+- Report the Shell version and require a clean exit and temporary profile removal. The runner rejects `retryLaunch: true`. Standalone library channels, the API and Pointer Lock protections are unchanged.
+
 ## 0.1.3
 
 - Use a reserved loopback port for the Windows installation and verification samples to reduce slow Edge shutdowns.

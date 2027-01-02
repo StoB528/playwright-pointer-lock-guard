@@ -2,7 +2,7 @@ import { channel } from 'node:diagnostics_channel'
 import { randomUUID } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { win32 } from 'node:path'
+import { basename, dirname, isAbsolute, relative, win32 } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -38,7 +38,7 @@ export function launchError(error) {
   let text, code, name, plain
   try {
     const message = error?.message
-    // Never grant a retry from a prefix that could omit failed cleanup.
+    // A truncated prefix could omit evidence of failed cleanup.
     if (typeof message !== 'string' || message.length > 32768) return { reason: 'unknown' }
     text = message
     code = error?.code
@@ -87,15 +87,13 @@ export function launchError(error) {
 
 function profileStatus(path) {
   try {
-    lstatSync(path)
-    return 'present'
+    return lstatSync(path).isDirectory() ? 'present' : 'unknown'
   } catch (error) {
     return error.code === 'ENOENT' ? 'removed' : 'unknown'
   }
 }
 
-// Read only the exact process ID and its direct children. A reused ID, a
-// blocked query or unexpected output cannot authorize another launch.
+// A read-only diagnostic after a failed close. Never infer full cleanup from a PID.
 async function windowsCheck(pid) {
   const root = process.env.SystemRoot
   if (
@@ -128,7 +126,7 @@ async function windowsCheck(pid) {
 // Node publishes ChildProcess objects before spawn. Match a fresh per-attempt
 // marker, the headless transport and Playwright's private temporary profile.
 // Do not scan processes by image name, inspect other profiles or signal a PID.
-function watchEdge(marker) {
+function watchBrowser(marker, executable) {
   const channelForChildren = channel('child_process')
   const temp = tmpdir()
   let child,
@@ -148,13 +146,16 @@ function watchEdge(marker) {
           child ||
           !Number.isSafeInteger(candidate.pid) ||
           candidate.pid <= 0 ||
-          win32.basename(candidate.spawnfile).toLowerCase() !== 'msedge.exe' ||
+          !isAbsolute(candidate.spawnfile) ||
+          relative(executable, candidate.spawnfile) ||
+          args.filter((a) => a.startsWith('--pointer-lock-guard-run=')).length !== 1 ||
+          args.some((a) => a.startsWith('--remote-debugging-port')) ||
           !args.includes('--remote-debugging-pipe') ||
           !args.includes('--headless') ||
           dirs.length !== 1 ||
-          !win32.isAbsolute(path) ||
-          win32.relative(temp, win32.dirname(path)) ||
-          !/^playwright_chromiumdev_profile-[a-z0-9]{6}$/i.test(win32.basename(path))
+          !isAbsolute(path) ||
+          relative(temp, dirname(path)) ||
+          !/^playwright_chromiumdev_profile-[a-z0-9]{6}$/i.test(basename(path))
         ) {
           ambiguous = true
           return
@@ -183,6 +184,10 @@ function watchEdge(marker) {
   }
   return {
     stop: () => channelForChildren.unsubscribe(observe),
+    running: () => {
+      const state = snapshot()
+      return state.state === 'running' && state.profile === 'present'
+    },
     async inspect(checkChildren) {
       let status = snapshot()
       // Playwright may report disconnection before Node emits close and removes the profile.
@@ -203,70 +208,48 @@ function watchEdge(marker) {
   }
 }
 
-function retryDecision(attempt, profile, enabled, count) {
-  if (!enabled) return 'disabled'
-  if (count > 1) return 'limit'
-  if (profile !== 'standard-paths') return 'environment'
-  if (attempt.reason !== 'early-close') return 'not-transient'
-  const p = attempt.process
-  if (
-    p.state !== 'exited' ||
-    p.exitCode !== 0 ||
-    p.signaled !== false ||
-    p.profile !== 'removed' ||
-    p.processCheck !== 'clear'
-  )
-    return 'unconfirmed'
-  return 'retry-once'
-}
-
-// This adapter wraps launch only. The caller creates one context and runs the
-// scenario once, regardless of the number of attempts. No retry after launch.
-export function monitorLaunch(chromium, trace, enabled, watch = watchEdge) {
-  let active
+// Observe a single launch. If the browser cannot be identified, withGuard still
+// owns the returned handle and can close it without opening a context.
+export function monitorLaunch({ chromium, path, work }, trace) {
+  let watcher
   return {
+    ready: () => work.restored === true && watcher?.running() === true,
     engine: {
       name: () => chromium.name?.() ?? 'chromium',
       async launch(options) {
-        for (let n = 1; n <= 2; n++) {
-          const marker = '--pointer-lock-guard-run=' + randomUUID()
-          const watcher = watch(marker)
-          const start = performance.now()
-          const attempt = { attempt: n, timeoutMs: options.timeout }
-          trace.launches.push(attempt)
-          let browser, error
-          try {
-            browser = await chromium.launch({ ...options, args: [...options.args, marker] })
-          } catch (cause) {
-            error = cause
-          } finally {
-            watcher.stop()
-            attempt.elapsedMs = Math.round(performance.now() - start)
-          }
-          if (browser) {
-            active = watcher
-            attempt.outcome = 'launched'
-            return browser
-          }
-          Object.assign(attempt, { outcome: 'failed' }, launchError(error))
-          const check =
-            enabled &&
-            n === 1 &&
-            attempt.reason === 'early-close' &&
-            trace.environment.profile === 'standard-paths'
-          attempt.process = await watcher.inspect(check)
-          attempt.retry = retryDecision(attempt, trace.environment.profile, enabled, n)
-          if (attempt.retry !== 'retry-once') throw error
-          console.log('One early Edge exit confirmed. Retrying launch once before opening a page.')
+        if (
+          watcher ||
+          options.channel !== undefined ||
+          options.headless !== true ||
+          !isAbsolute(path)
+        )
+          throw Error('Unexpected Headless Shell launch')
+        const marker = '--pointer-lock-guard-run=' + randomUUID()
+        watcher = watchBrowser(marker, path)
+        const start = performance.now()
+        const attempt = { attempt: 1, timeoutMs: options.timeout }
+        trace.launches.push(attempt)
+        try {
+          const browser = await work.start(() =>
+            chromium.launch({ ...options, executablePath: path, args: [...options.args, marker] })
+          )
+          attempt.outcome = 'launched'
+          return browser
+        } catch (error) {
+          Object.assign(attempt, { outcome: 'failed', retry: 'disabled' }, launchError(error))
+          throw error
+        } finally {
+          watcher.stop()
+          attempt.elapsedMs = Math.round(performance.now() - start)
         }
       }
     },
     async finish() {
-      if (!active) return
-      const status = await active.inspect(
+      if (!watcher) return
+      const status = await watcher.inspect(
         trace.audit.some((code) => code === 'CLOSE_FAILED' || code === 'CLOSE_TIMEOUT')
       )
-      trace.launches.at(-1).process = status
+      trace.launches[0].process = status
       return status
     }
   }

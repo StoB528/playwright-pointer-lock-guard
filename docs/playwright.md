@@ -2,6 +2,8 @@
 
 Use the library in trusted test code. Keep it out of the shipped game. [Install the local package](../README.md#playwright-without-codex) or try the [self-contained demo](../examples/demo.mjs).
 
+The Codex runner manages [its own Headless Shell](runner.md#chromium-headless-shell). Standalone `withGuard` tests use your project's Playwright installation. The examples below select Edge with `channel: 'msedge'`. Omit `channel` for Playwright's default headless Chromium.
+
 [Example](#example) · [Vite and WebSockets](#paired-server-for-vite-caching-and-websockets) · [Compatibility](#compatibility-and-tradeoffs) · [Development](#development)
 
 ## Example
@@ -59,7 +61,7 @@ Use UTF-8 HTML starting with `<!doctype html>`. HTML buffers may include a UTF-8
 
 ### Loopback files
 
-If Edge takes several seconds to close after a short test, try `{ files: { '/': html }, loopbackFiles: true }` in the runner or `withGuard`. This helped on one Windows PC. Omit the option to keep the default `mock.invalid` origin.
+Use `{ files: { '/': html }, loopbackFiles: true }` in the runner or `withGuard` for a separate origin per test. This reduced Edge shutdown time for short standalone tests on one Windows PC. Omit the option to keep the default `mock.invalid` origin.
 
 Playwright still serves files from memory. The guard reserves a temporary TCP port on `127.0.0.1`, drops incoming connections without serving data and releases it after browser cleanup. The page sees an HTTPS origin with that port. Use relative URLs or read `guard.origin` for this run. A port separates origins but does not isolate cookies. Each guard uses fresh browser contexts.
 
@@ -137,13 +139,13 @@ npm test
 npm run test:package
 ```
 
-The package check installs the tarball into a temporary project, tests imports and compiles TypeScript examples. Windows CI also tests installation in temporary profiles, CMD launchers, guarded Edge and two concurrent sessions.
+The package check installs the tarball into a temporary project, tests imports and compiles TypeScript examples. On Windows, CI also prepares the standard Playwright cache and runs the following checks. The CMD test uses temporary profiles and runs parallel sessions with the installed runner. The final command exercises the standalone library with Headless Shell.
 
 ```powershell
+node.exe node_modules/playwright/cli.js install --only-shell chromium
 npm.cmd run test:installer
 npm.cmd run test:cmd
-npm.cmd run test:browser -- msedge
-node.exe installer/smoke.mjs --parallel
+npm.cmd run test:browser
 ```
 
 To remove a standalone installation, retire the affected tests and run `npm uninstall -D playwright-pointer-lock-guard` in the consuming project. Keep Playwright if other tests use it.
@@ -157,4 +159,5 @@ To remove a standalone installation, retire the affected tests and run `npm unin
 node --input-type=module -e "import {inventory} from './installer/files.mjs'; import {fingerprint} from './installer/dependencies.mjs'; for (const n of ['playwright','playwright-core']) console.log(n, fingerprint(inventory('node_modules/'+n)))"
 ```
 
-3. Run the [development checks](#development). Exercise fresh and offline installs, verification and removal under separate [test profiles](runner.md#installation-options). Confirm that only runtime dependencies were deployed and that the original instructions were restored. Recheck the local library archive in a separate project.
+3. Compare the Shell and FFmpeg revisions in `node_modules/playwright-core/browsers.json` with `installer/shell.mjs` and the [setup guide](runner.md#chromium-headless-shell). Compute both directory digests from a reviewed clean Windows x64 download. Check the temporary Winldd helper and its digest too. Update the fingerprints, registry paths and expected browser version together.
+4. Run the [development checks](#development). Exercise normal setup with and without cached browser files, offline setup, verification and removal in separate [test profiles](runner.md#installation-options). Confirm that the runner uses its own browser files and rejects launch retries. Check video recording, instruction restoration and preservation of the shared cache. Recheck the library archive in a separate project.

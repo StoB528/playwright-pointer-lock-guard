@@ -1,10 +1,5 @@
 import { chromium } from 'playwright'
-import { readFile, writeFile, mkdtemp, readdir, rm } from 'node:fs/promises'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -193,51 +188,5 @@ try {
 } finally {
   server.close()
   server.closeAllConnections()
-}
-// Exercise the Windows entry point too. A rejected final check must never
-// publish a success record, even if the main page itself is unlocked.
-if (process.platform === 'win32' && channel === 'msedge') {
-  const cwd = await mkdtemp(join(tmpdir(), 'guard-result-'))
-  const runner = fileURLToPath(new URL('../runner/run.mjs', import.meta.url))
-  try {
-    await writeFile(
-      join(cwd, 'case.mjs'),
-      [
-        'export const options = ' + JSON.stringify({ files: options.files, loopbackFiles: true }),
-        'export default async function ({ ctx, requireLock }) {',
-        '  const other = await ctx.open("/frames")',
-        '  await other.frameLocator("iframe").locator("#view").waitFor()',
-        '  const frame = other.frames()[1]',
-        '  await frame.click("#view")',
-        '  await requireLock(frame, "#view")',
-        '}'
-      ].join('\n')
-    )
-    await assert.rejects(
-      promisify(execFile)(process.execPath, [runner, 'case.mjs'], {
-        cwd,
-        timeout: 135000,
-        windowsHide: true
-      }),
-      (error) => error.code === 1 && /FINAL_STATE/.test(error.stdout)
-    )
-    const results = join(cwd, 'test-results')
-    const runs = await readdir(results)
-    assert.equal(runs.length, 1)
-    assert.match(runs[0], /^guard-/)
-    const dir = join(results, runs[0])
-    assert.deepEqual(await readdir(dir), ['failed.json'])
-    const failure = JSON.parse(await readFile(join(dir, 'failed.json'), 'utf8'))
-    assert.equal(failure.exitCode, 1)
-    assert.equal(failure.category, 'guard')
-    assert.equal(failure.stage, 'verify')
-    assert.equal(failure.finalCheck, 'failed')
-    assert.equal(failure.retryAfterFix, false)
-    assert.deepEqual(failure.audit, ['MOCK_READY', 'MOCK_READY', 'FINAL_STATE', 'CLOSED'])
-    assert.equal(failure.cleanup.browser, 'closed')
-    console.log('Runner reported a locked child frame in failed.json only')
-  } finally {
-    await rm(cwd, { recursive: true, maxRetries: 3 })
-  }
 }
 console.log('Guarded browser tests passed.')

@@ -41,7 +41,24 @@ async function check(index) {
     const dirs = fs.readdirSync(out)
     assert.equal(dirs.length, 1)
     const result = join(out, dirs[0], 'verified.json')
-    const { audit, state: s, frames, pages, shutdown } = JSON.parse(fs.readFileSync(result))
+    const {
+      audit,
+      state: s,
+      frames,
+      pages,
+      shutdown,
+      environment,
+      launches
+    } = JSON.parse(fs.readFileSync(result))
+    assert.equal(environment.browser, 'headless-shell')
+    assert.equal(environment.shell, '159.0.8154.6')
+    assert.equal(launches.length, 1)
+    assert.deepEqual(launches[0].process, {
+      state: 'exited',
+      exitCode: 0,
+      signaled: false,
+      profile: 'removed'
+    })
     assert.deepEqual(
       shutdown.map((r) => [r.resource, r.outcome]),
       [

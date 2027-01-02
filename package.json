@@ -1,6 +1,6 @@
 {
   "name": "playwright-pointer-lock-guard",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Simulate Pointer Lock in isolated Playwright tests of trusted browser games.",
   "license": "MIT",
   "private": true,

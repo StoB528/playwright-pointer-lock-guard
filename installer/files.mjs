@@ -5,6 +5,23 @@ import assert from 'node:assert/strict'
 
 export const hash = (b) => (b === null ? null : createHash('sha256').update(b).digest('hex'))
 export const stat = (p) => fs.lstatSync(p, { throwIfNoEntry: false })
+// Browser executables can be hundreds of MiB. Avoid loading one into memory
+// every time the installer checks its inventory or retires an installation.
+export function fileHash(p) {
+  const s = stat(p)
+  assert(s?.isFile() && s.nlink === 1, 'Expected a regular, unlinked file: ' + p)
+  if (s.size <= 1024 * 1024) return hash(fs.readFileSync(p))
+  const buffer = Buffer.allocUnsafe(1024 * 1024)
+  const digest = createHash('sha256')
+  const fd = fs.openSync(p, 'r')
+  try {
+    let count
+    while ((count = fs.readSync(fd, buffer)) > 0) digest.update(buffer.subarray(0, count))
+    return digest.digest('hex')
+  } finally {
+    fs.closeSync(fd)
+  }
+}
 export function bytes(p) {
   const s = stat(p)
   assert(s?.isFile() && s.nlink === 1, 'Expected a regular, unlinked file: ' + p)
@@ -64,7 +81,7 @@ export function inventory(root) {
         directory(p)
         items.set(prefix + name + '/', null)
         visit(p, prefix + name + '/')
-      } else items.set(prefix + name, hash(bytes(p)))
+      } else items.set(prefix + name, fileHash(p))
     }
   }
   visit(root, '')
@@ -79,7 +96,7 @@ export function removeKnown(root, expected) {
     const p = join(root, name)
     if (digest === null) fs.rmdirSync(p)
     else {
-      assert.equal(hash(bytes(p)), digest, 'File changed: ' + name)
+      assert.equal(fileHash(p), digest, 'File changed: ' + name)
       fs.unlinkSync(p)
     }
   }

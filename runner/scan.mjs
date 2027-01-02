@@ -15,7 +15,7 @@ const skipped = new Set([
 ])
 const script = /(?:\.[cm]?[jt]sx?|\.(?:html?|py|ps1|cmd|bat|sh|ya?ml)|^package\.json)$/i
 const launch =
-  /\b(?:playwright(?:-core)?|puppeteer|selenium|webdriver|chrome-remote-interface|child_process)\b|\.\s*(?:launch(?:Server|PersistentContext)?|connectOverCDP|newContext)\s*\(|\b(?:msedge|chrome)\.exe|--remote-debugging|\b(?:node|python)(?:\.exe)?\s+-[ec]\b/i
+  /\b(?:playwright(?:-core)?|puppeteer|selenium|webdriver|chrome-remote-interface|child_process)\b|\.\s*(?:launch(?:Server|PersistentContext)?|connectOverCDP|newContext)\s*\(|\b(?:msedge|chrome|chrome-headless-shell)\.exe|--remote-debugging|\b(?:node|python)(?:\.exe)?\s+-[ec]\b/i
 const imports = /\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"]([^'"\r\n]+)['"]/dg
 const detailLimit = 50
 
